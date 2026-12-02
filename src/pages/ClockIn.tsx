@@ -10,10 +10,12 @@ import FaceCapture from "@/components/FaceCapture";
 
 type PunchType = "entrada" | "intervalo" | "retorno" | "saida";
 /**
- * Fluxo: empresa (CNPJ, a cada 30 dias) -> rosto -> botões de ponto.
+ * Fluxo: empresa (CNPJ, a cada 30 dias) -> descanso -> (toque) rosto -> botões de ponto.
+ * A câmera só liga depois do toque na tela de descanso, para ninguém bater o
+ * ponto sem querer só de passar na frente.
  * Alternativa se o rosto não funcionar: matrícula -> 3 dígitos do CPF -> botões.
  */
-type Step = "empresa" | "face" | "matricula" | "cpf" | "ponto" | "sucesso";
+type Step = "empresa" | "descanso" | "face" | "matricula" | "cpf" | "ponto" | "sucesso";
 
 interface Company {
   id: string;
@@ -34,6 +36,10 @@ const COMPANY_KEY = "ponto.empresa";
 const RESET_AFTER_MS = 4000;
 /** Tela de botões parada por mais que isto volta ao início. */
 const IDLE_PUNCH_MS = 30000;
+/** Câmera ligada sem reconhecer ninguém por mais que isto volta ao descanso. */
+const IDLE_FACE_MS = 30000;
+/** Matrícula/CPF sem digitação por mais que isto volta ao descanso. */
+const IDLE_TYPING_MS = 60000;
 /** O CNPJ é pedido de novo a cada 30 dias neste aparelho. */
 const COMPANY_DAYS = 30;
 /** Tentativas de rosto antes de pedir matrícula e CPF. */
@@ -113,7 +119,7 @@ const DEVICE = () => `Tela de Ponto Web - ${navigator.userAgent}`.slice(0, 170);
 const ClockIn = () => {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [company, setCompany] = useState<Company | null>(() => loadCompany());
-  const [step, setStep] = useState<Step>(() => (loadCompany() ? "face" : "empresa"));
+  const [step, setStep] = useState<Step>(() => (loadCompany() ? "descanso" : "empresa"));
   const [cnpj, setCnpj] = useState("");
   const [code, setCode] = useState("");
   const [cpf3, setCpf3] = useState("");
@@ -141,7 +147,7 @@ const ClockIn = () => {
     };
   }, []);
 
-  /** Volta ao início (rosto ou matrícula), mantendo a empresa. */
+  /** Volta para a tela de descanso (câmera desligada), mantendo a empresa. */
   const resetEmployee = useCallback(() => {
     if (resetTimer.current) clearTimeout(resetTimer.current);
     if (idleTimer.current) clearTimeout(idleTimer.current);
@@ -154,13 +160,21 @@ const ClockIn = () => {
     setFaceFailed(null);
     setFaceFails(0);
     setFaceTry((t) => t + 1);
-    setStep(company ? (faceUnavailable ? "matricula" : "face") : "empresa");
-  }, [company, faceUnavailable]);
+    setStep(company ? "descanso" : "empresa");
+  }, [company]);
+
+  /** Toque na tela de descanso: liga a câmera (ou vai para a matrícula se não houver câmera). */
+  const wakeUp = () => {
+    setFaceFailed(null);
+    setFaceFails(0);
+    setFaceTry((t) => t + 1);
+    setStep(faceUnavailable ? "matricula" : "face");
+  };
 
   // Passaram 30 dias: pede o CNPJ de novo (só fora do meio de uma marcação)
   const expired = !!company && !companyValid(company);
   useEffect(() => {
-    if (expired && (step === "face" || step === "matricula" || step === "empresa")) {
+    if (expired && (step === "descanso" || step === "face" || step === "matricula" || step === "empresa")) {
       localStorage.removeItem(COMPANY_KEY);
       setCompany(null);
       setCnpj("");
@@ -168,12 +182,15 @@ const ClockIn = () => {
     }
   }, [expired, step]);
 
-  // Tela de botões esquecida aberta: volta ao início
+  // Câmera, digitação ou botões esquecidos abertos: volta ao descanso
   useEffect(() => {
-    if (step !== "ponto") return;
-    idleTimer.current = setTimeout(resetEmployee, IDLE_PUNCH_MS);
+    const ms = step === "face" ? IDLE_FACE_MS
+      : step === "matricula" || step === "cpf" ? IDLE_TYPING_MS
+      : step === "ponto" ? IDLE_PUNCH_MS : 0;
+    if (!ms || busy) return;
+    idleTimer.current = setTimeout(resetEmployee, ms);
     return () => { if (idleTimer.current) clearTimeout(idleTimer.current); };
-  }, [step, resetEmployee]);
+  }, [step, resetEmployee, busy, faceTry, code, cpf3]);
 
   const formatTime = (date: Date) =>
     date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -219,8 +236,7 @@ const ClockIn = () => {
       localStorage.setItem(COMPANY_KEY, JSON.stringify(c));
       setCompany(c);
       setFaceUnavailable(null);
-      setFaceTry((t) => t + 1);
-      setStep("face");
+      setStep("descanso");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -415,6 +431,30 @@ const ClockIn = () => {
               </form>
             )}
 
+            {step === "descanso" && (
+              <div className="space-y-4">
+                <button
+                  type="button"
+                  onClick={wakeUp}
+                  className="w-full rounded-2xl border-2 border-dashed border-primary/40 bg-primary/5 px-6 py-12 text-center transition hover:bg-primary/10 active:scale-[0.99] focus:outline-none focus-visible:ring-4 focus-visible:ring-primary/40"
+                >
+                  <div className="h-20 w-20 gradient-primary rounded-full flex items-center justify-center mx-auto mb-5 animate-pulse">
+                    <ScanFace className="h-10 w-10 text-primary-foreground" />
+                  </div>
+                  <p className="text-2xl font-semibold text-foreground">Toque para bater o ponto</p>
+                  <p className="mt-1 text-muted-foreground">
+                    {faceUnavailable ? "Identificação por matrícula e CPF" : "A câmera só liga depois do toque"}
+                  </p>
+                </button>
+                {!faceUnavailable && (
+                  <Button type="button" variant="ghost" className="w-full" onClick={() => goToCpfFallback()}>
+                    <KeyRound className="h-4 w-4" />
+                    Usar matrícula e CPF
+                  </Button>
+                )}
+              </div>
+            )}
+
             {step === "face" && (
               <div className="space-y-4">
                 <div className="text-center">
@@ -441,10 +481,15 @@ const ClockIn = () => {
                 ) : (
                   <FaceCapture key={faceTry} onDone={handleFace} onError={handleCameraError} />
                 )}
-                <Button type="button" variant="outline" className="w-full" onClick={() => goToCpfFallback()} disabled={busy}>
-                  <KeyRound className="h-4 w-4" />
-                  Usar matrícula e CPF
-                </Button>
+                <div className="flex gap-2">
+                  <Button type="button" variant="ghost" className="flex-1" onClick={resetEmployee} disabled={busy}>
+                    Cancelar
+                  </Button>
+                  <Button type="button" variant="outline" className="flex-1" onClick={() => goToCpfFallback()} disabled={busy}>
+                    <KeyRound className="h-4 w-4" />
+                    Matrícula e CPF
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -468,7 +513,7 @@ const ClockIn = () => {
                   Continuar
                 </Button>
                 {!faceUnavailable ? (
-                  <Button type="button" variant="ghost" className="w-full" onClick={resetEmployee}>
+                  <Button type="button" variant="ghost" className="w-full" onClick={wakeUp}>
                     <ScanFace className="h-4 w-4" />
                     Voltar para o reconhecimento facial
                   </Button>
