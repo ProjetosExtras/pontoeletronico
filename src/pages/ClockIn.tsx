@@ -5,7 +5,7 @@ import Logo from "@/components/Logo";
 import { Clock, LogIn, LogOut, Coffee, ArrowLeft, CheckCircle, User, Building2, KeyRound, Loader2, ScanFace } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
-import { supabase } from "@/lib/supabase";
+import { kioskRpc } from "@/lib/supabaseKiosk";
 import FaceCapture from "@/components/FaceCapture";
 
 type PunchType = "entrada" | "intervalo" | "retorno" | "saida";
@@ -208,7 +208,7 @@ const ClockIn = () => {
     }
     setBusy(true);
     try {
-      const { data, error } = await supabase.rpc("kiosk_find_company", { p_cnpj: digits });
+      const { data, error } = await kioskRpc("kiosk_find_company", { p_cnpj: digits });
       if (error) throw new Error(rpcError(error));
       const row = (data as { company_id: string; company_name: string }[] | null)?.[0];
       if (!row) {
@@ -234,7 +234,7 @@ const ClockIn = () => {
     const d = descriptors[0];
     setBusy(true);
     try {
-      const { data, error } = await supabase.rpc("kiosk_identify_by_face", { p_company_id: company.id, p_descriptor: d });
+      const { data, error } = await kioskRpc("kiosk_identify_by_face", { p_company_id: company.id, p_descriptor: d });
       if (error) throw new Error(rpcError(error));
       const res = data as { ok: boolean; name?: string; punches?: Punch[]; message?: string; reason?: string };
       if (!res?.ok) {
@@ -283,7 +283,7 @@ const ClockIn = () => {
     if (!company || cpf3.length !== 3) return;
     setBusy(true);
     try {
-      const { data, error } = await supabase.rpc("kiosk_identify_employee", {
+      const { data, error } = await kioskRpc("kiosk_identify_employee", {
         p_company_id: company.id,
         p_code: code.trim(),
         p_cpf3: cpf3,
@@ -312,13 +312,13 @@ const ClockIn = () => {
     setBusy(true);
     try {
       const { data, error } = auth.kind === "face"
-        ? await supabase.rpc("kiosk_register_punch_face", {
+        ? await kioskRpc("kiosk_register_punch_face", {
             p_company_id: company.id,
             p_descriptor: auth.descriptor,
             p_type: type,
             p_device: DEVICE(),
           })
-        : await supabase.rpc("kiosk_register_punch", {
+        : await kioskRpc("kiosk_register_punch", {
             p_company_id: company.id,
             p_code: auth.code,
             p_cpf3: auth.cpf3,
