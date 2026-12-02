@@ -23,6 +23,12 @@ export interface FlexConfig {
     /** Declaração de que existe acordo individual ou instrumento coletivo válido. */
     hasAgreement: boolean;
     agreementReference?: string;
+    /**
+     * Carga horária mensal contratual (só na apuração mensal). Quando informada,
+     * o previsto do mês é este valor, e não a soma dos dias da escala.
+     * Mês com admissão no meio é proporcional.
+     */
+    monthlyTargetMinutes?: number;
 }
 
 export const FLEX_DEFAULTS: FlexConfig = {
@@ -237,6 +243,15 @@ export const computeFlexibleMonth = (
             const r = dayResults.get(d.key)!;
             compensable += r.compensableMinutes;
             excess += r.excessMinutes;
+        }
+
+        // Carga mensal fixa (ex.: 45h/mês): substitui a soma dos dias da escala.
+        if (config.period === 'mensal' && (config.monthlyTargetMinutes || 0) > 0) {
+            const totalSched = g.reduce((a, d) => a + d.expectedMinutes, 0);
+            const ratio = totalSched > 0
+                ? expected / totalSched
+                : g.filter((d) => !d.excluded).length / g.length;
+            expected = Math.round(config.monthlyTargetMinutes! * ratio);
         }
 
         // Semana que cruza a virada do mês é recortada e fechada no último dia

@@ -218,6 +218,9 @@ export const validateStandardSchedule = (s: StandardSchedule): ValidationResult 
     if (s.tolerance_minutes < 0 || s.tolerance_minutes > 10) {
         errors.push('Tolerância deve ficar entre 0 e 10 minutos (CLT art. 58 §1º).');
     }
+    if (s.flex?.enabled && (s.flex.monthlyTargetMinutes || 0) > 220 * 60) {
+        errors.push('Carga horária mensal acima de 220h (limite de 44h semanais).');
+    }
     if (s.flex?.enabled && !s.flex.hasAgreement) {
         errors.push('Compensação flexível ligada sem acordo de compensação confirmado.');
     }

@@ -313,6 +313,29 @@ function ScheduleDialog({
                   </SelectContent>
                 </Select>
                 <Input placeholder="Referência do acordo" value={flex.agreementReference || ""} onChange={(e) => setFlex({ agreementReference: e.target.value })} />
+                {flex.period === "mensal" && (
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-xs font-medium" htmlFor="std-monthly">Carga horária mensal (horas) — opcional</label>
+                    <Input
+                      id="std-monthly"
+                      type="number"
+                      min={0}
+                      max={220}
+                      step={0.5}
+                      className="w-40"
+                      placeholder="Ex.: 45"
+                      value={flex.monthlyTargetMinutes ? flex.monthlyTargetMinutes / 60 : ""}
+                      onChange={(e) => {
+                        const h = Number(e.target.value);
+                        setFlex({ monthlyTargetMinutes: Number.isFinite(h) && h > 0 ? Math.round(h * 60) : undefined });
+                      }}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Se preenchida, o mês é apurado contra esta carga (ex.: 45h), e não contra a soma dos dias da escala.
+                      Os dias marcados acima servem de referência para o horário e para não marcar falta em dia sem trabalho.
+                    </p>
+                  </div>
+                )}
                 <label className="flex items-start gap-2 text-sm sm:col-span-2">
                   <Checkbox checked={flex.hasAgreement} onCheckedChange={(c) => setFlex({ hasAgreement: c === true })} />
                   Existe acordo individual ou instrumento coletivo válido autorizando a compensação
