@@ -81,8 +81,14 @@ export interface FlexDayResult {
     compensatedAbsence: boolean;
     /** Dia previsto sem trabalho num período encerrado com saldo negativo que cobre o dia inteiro. */
     uncompensatedAbsence: boolean;
+    /** Dia previsto sem trabalho compensado só em parte no período encerrado. */
+    partiallyCompensatedAbsence?: boolean;
     /** Trabalho em dia de folga da escala, tratado pela compensação (não é extra). */
     workedOnDayOff: boolean;
+    /** Falta lançada neste dia (saldo negativo do período distribuído nos dias). */
+    faltasMinutes: number;
+    /** Extra lançada neste dia (excesso legal + saldo positivo do período). */
+    extrasMinutes: number;
 }
 
 export interface FlexPeriodResult {
@@ -191,6 +197,8 @@ export const computeFlexibleMonth = (
             alerts,
             compensatedAbsence: !d.excluded && d.expectedMinutes > 0 && d.workedMinutes === 0 && !d.hasAbono,
             uncompensatedAbsence: false,
+            faltasMinutes: 0,
+            extrasMinutes: excess,
             workedOnDayOff: !d.excluded && d.expectedMinutes === 0 && d.workedMinutes > 0,
         });
     }
@@ -248,9 +256,29 @@ export const computeFlexibleMonth = (
             if (r.compensatedAbsence && g[i].expectedMinutes <= remainingDeficit) {
                 r.compensatedAbsence = false;
                 r.uncompensatedAbsence = true;
+                r.faltasMinutes = g[i].expectedMinutes;
                 remainingDeficit -= g[i].expectedMinutes;
             }
         }
+        // Falta parcial: o resto cai no dia ausente (compensado só em parte).
+        for (let i = g.length - 1; i >= 0 && remainingDeficit > 0; i--) {
+            const r = dayResults.get(g[i].key)!;
+            if (r.compensatedAbsence) {
+                const part = Math.min(remainingDeficit, g[i].expectedMinutes);
+                r.compensatedAbsence = false;
+                r.partiallyCompensatedAbsence = true;
+                r.faltasMinutes = part;
+                remainingDeficit -= part;
+            }
+        }
+
+        // Lança nos dias (sem linha de saldo no espelho): o resto da falta e o
+        // saldo positivo vão para o último dia com batida do período (ou o último dia previsto).
+        const lastWorked = [...g].reverse().find((d) => !d.excluded && d.workedMinutes > 0);
+        const lastExpected = [...g].reverse().find((d) => !d.excluded && d.expectedMinutes > 0);
+        const target = lastWorked || lastExpected || last;
+        if (remainingDeficit > 0) dayResults.get(target.key)!.faltasMinutes += remainingDeficit;
+        if (extras > 0) dayResults.get(target.key)!.extrasMinutes += extras;
 
         const label = config.period === 'mensal'
             ? `SALDO MENSAL`

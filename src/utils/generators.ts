@@ -889,7 +889,6 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                     .row-day { background-color: #fff; text-align: left !important; padding: 5px 2px 5px 5px !important; font-weight: normal; font-family: 'Courier New', monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; vertical-align: middle; }
                     .weekend { background-color: #f5f5f5; }
                     .totals-row td { background-color: #f0f0f0; font-weight: bold; border-top: 2px solid #000; }
-                    .period-row td { background-color: #eef3fb; font-weight: bold; font-size: 7px; padding: 2px 2px; }
                     .footer { margin-top: 20px; display: flex; justify-content: space-between; align-items: flex-end; }
                     .signature-line { border-top: 1px solid #000; width: 40%; text-align: center; padding-top: 5px; font-size: 10px; }
                 </style>
@@ -1573,7 +1572,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
 
                 if (flexConfig) {
                     // Na jornada flexível o dia não gera falta/atraso/extra pelo horário
-                    // da escala: o saldo é apurado no período (linhas de SALDO).
+                    // da escala: o saldo é apurado no período e lançado nos dias (sem linha de saldo).
                     const endEntryFlex = saida2 || saida1;
                     const firstIn = entrada1 ? new Date(entrada1.timestamp) : undefined;
                     let lastOut = endEntryFlex ? new Date(endEntryFlex.timestamp) : undefined;
@@ -1596,6 +1595,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                             const parts = [...baseObs];
                             if (r.compensatedAbsence) parts.push('AUSÊNCIA COMPENSÁVEL');
                             if (r.uncompensatedAbsence) parts.push('FALTA (NÃO COMPENSADA)');
+                            if (r.partiallyCompensatedAbsence) parts.push('FALTA PARCIALMENTE COMPENSADA');
                             if (r.workedOnDayOff) parts.push('TRABALHO EM FOLGA (COMPENSAÇÃO)');
                             parts.push(...r.alerts);
                             return `
@@ -1604,9 +1604,9 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                         ${timeCells}
                         <td style="font-size: 8px; text-align: center;">${intervalStr}</td>
                         <td>${totalStr}</td>
-                        <td>${r.compensableMinutes > 0 ? formatMinutes(r.compensableMinutes) : ''}</td>
-                        <td></td>
-                        <td>${r.excessMinutes > 0 ? formatMinutes(r.excessMinutes) : ''}</td>
+                        <td>${(() => { const n = r.compensableMinutes - (r.extrasMinutes - r.excessMinutes); return n > 0 ? formatMinutes(n) : ''; })()}</td>
+                        <td>${r.faltasMinutes > 0 ? formatMinutes(r.faltasMinutes) : ''}</td>
+                        <td>${r.extrasMinutes > 0 ? formatMinutes(r.extrasMinutes) : ''}</td>
                         <td>${adNot}</td>
                         <td style="font-size: 8px;">${parts.join(' | ')}</td>
                     </tr>
@@ -1644,29 +1644,9 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
 
             if (flexConfig) {
                 const flex = computeFlexibleMonth(flexInputs, flexConfig, todayStart);
+                // Sem linhas de saldo: faltas/extras do período já vêm lançadas nos dias.
                 for (const row of flexRows) {
                     html += row.render(flex.days.get(row.key)!);
-                    const period = flex.periodByEndKey.get(row.key);
-                    if (period) {
-                        const diff = period.compensableMinutes - period.expectedMinutes;
-                        let status = '';
-                        if (!period.closed && diff < 0) status = `EM ANDAMENTO (FALTAM ${formatMinutes(-diff)})`;
-                        else if (diff === 0) status = 'JORNADA COMPENSADA';
-                        else if (diff > 0) status = 'EXCEDENTE NO PERÍODO';
-                        else status = 'CARGA NÃO CUMPRIDA';
-                        if (period.excessMinutes > 0) status += ` | EXCESSO LEGAL ${formatMinutes(period.excessMinutes)} JÁ EM EXTRAS`;
-                        html += `
-                    <tr class="period-row">
-                        <td colspan="6" style="text-align: left; padding-left: 5px;">${period.label} · PREVISTO ${formatMinutes(period.expectedMinutes)}</td>
-                        <td>${formatMinutes(period.compensableMinutes)}</td>
-                        <td>${formatMinutes(period.normaisMinutes)}</td>
-                        <td>${period.faltasMinutes > 0 ? formatMinutes(period.faltasMinutes) : ''}</td>
-                        <td>${period.extrasMinutes > 0 ? formatMinutes(period.extrasMinutes) : ''}</td>
-                        <td></td>
-                        <td style="font-size: 7px;">${status}</td>
-                    </tr>
-                `;
-                    }
                 }
                 totalNormais = flex.totals.normais;
                 totalFaltas = flex.totals.faltas;
@@ -1675,7 +1655,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
             }
 
             const flexLegend = flexConfig
-                ? `<br>Jornada compensada flexível: faltas e extras apurados pelo saldo do período ${flexConfig.period === 'mensal' ? 'mensal' : 'semanal'}, sem compensação entre períodos. Extras do dia = excesso acima dos limites legais (${formatMinutes(flexConfig.dailyLimitMinutes)}/dia, ${formatMinutes(flexConfig.weeklyLimitMinutes)}/semana).${flexConfig.agreementReference ? ` Acordo: ${flexConfig.agreementReference}.` : ''}`
+                ? `<br>Jornada compensada flexível: faltas e extras apurados pelo saldo ${flexConfig.period === 'mensal' ? 'mensal' : 'semanal'} e lançados no último dia trabalhado do período, sem compensação entre períodos. Limites legais: ${formatMinutes(flexConfig.dailyLimitMinutes)}/dia, ${formatMinutes(flexConfig.weeklyLimitMinutes)}/semana.${flexConfig.agreementReference ? ` Acordo: ${flexConfig.agreementReference}.` : ''}`
                 : '';
 
             html += `

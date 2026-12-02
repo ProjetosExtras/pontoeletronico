@@ -180,6 +180,9 @@ export const validateStandardSchedule = (s: StandardSchedule): ValidationResult 
         if (!s.config.anchor_date) errors.push('Informe a data de início do ciclo.');
         const plans = cycle.map((d, i) => (d ? checkDay(d, `Dia ${i + 1} do ciclo`) : null));
         if (!cycle.some(Boolean)) errors.push('O ciclo precisa de pelo menos um dia de trabalho.');
+        if (cycle.length > 0 && cycle.every(Boolean)) {
+            warnings.push(`Ciclo sem nenhum dia de folga: todos os dias${s.config.sunday_off ? ' (menos domingo)' : ''} serão previstos como trabalho. Para trabalhar só alguns dias da semana (ex.: seg, qua e sex), use o tipo Semanal.`);
+        }
         plans.forEach((p, i) => {
             if (!p) return;
             if (p.spanMinutes > 720 && p.spanMinutes < 1440) {
