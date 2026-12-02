@@ -1,3 +1,4 @@
+import { HelpTip } from "@/components/dashboard/HelpTip";
 import { useEffect, useMemo, useState } from "react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -117,7 +118,7 @@ function HolidayDialog({
               <Input id="hol-date" type="date" value={h.holiday_date} onChange={(e) => setH({ ...h, holiday_date: e.target.value })} />
             </div>
             <div className="space-y-1">
-              <label className="text-xs font-medium">Tipo</label>
+              <label className="text-xs font-medium">Tipo <HelpTip text="Só para organização. Ponto facultativo já vem sem dispensar o expediente." /></label>
               <Select
                 value={h.scope}
                 onValueChange={(v) => setH({ ...h, scope: v as HolidayScope, day_off: v === "facultativo" ? false : h.day_off })}

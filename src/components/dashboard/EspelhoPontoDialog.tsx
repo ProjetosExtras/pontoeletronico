@@ -1,3 +1,4 @@
+import { HelpTip } from "@/components/dashboard/HelpTip";
 
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
@@ -114,7 +115,7 @@ export function EspelhoPontoDialog() {
         <div className="grid gap-4 py-4">
             <div className="space-y-2">
                 <label className="text-sm font-medium leading-none">
-                    Funcionário
+                    Funcionário <HelpTip text="Funcionário do relatório. &quot;Todos os Funcionários&quot; gera um único PDF com a folha de cada um." />
                 </label>
                 <Select value={selectedEmployee} onValueChange={setSelectedEmployee} disabled={fetchingEmployees}>
                     <SelectTrigger>
@@ -133,7 +134,7 @@ export function EspelhoPontoDialog() {
 
             <div className="space-y-2">
                 <label className="text-sm font-medium leading-none">
-                    Mês de Referência
+                    Mês de Referência <HelpTip text="Mês do relatório. Meses em andamento só cobram falta até ontem." />
                 </label>
                 <Input 
                     type="month" 
@@ -144,7 +145,7 @@ export function EspelhoPontoDialog() {
 
             <div className="space-y-2">
                 <label className="text-sm font-medium leading-none">
-                    Tipo de Escala (Forçar)
+                    Tipo de Escala (Forçar) <HelpTip text="Escolha uma escala só para esta folha. Em &quot;Automático&quot; o sistema usa a escala do funcionário. Quem tem escala padrão sempre segue a escala padrão." />
                 </label>
                 <Select value={shiftType} onValueChange={setShiftType}>
                     <SelectTrigger>

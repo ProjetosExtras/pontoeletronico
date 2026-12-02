@@ -1,3 +1,4 @@
+import { HelpTip } from "@/components/dashboard/HelpTip";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -123,12 +124,12 @@ export function RelatorioAtrasosDialog() {
           </div>
 
           <div className="space-y-2">
-            <label className="text-sm font-medium leading-none">Mês de Referência</label>
+            <label className="text-sm font-medium leading-none">Mês de Referência <HelpTip text="Mês do relatório de atrasos e saídas antecipadas. Variações dentro da tolerância não entram." /></label>
             <Input type="month" value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)} />
           </div>
 
           <div className="space-y-2">
-            <label className="text-sm font-medium leading-none">Tipo de Escala (Forçar)</label>
+            <label className="text-sm font-medium leading-none">Tipo de Escala (Forçar) <HelpTip text="Escolha uma escala só para esta folha. Em &quot;Automático&quot; o sistema usa a escala do funcionário. Quem tem escala padrão sempre segue a escala padrão." /></label>
             <Select value={shiftType} onValueChange={setShiftType}>
               <SelectTrigger>
                 <SelectValue placeholder="Selecione a escala" />

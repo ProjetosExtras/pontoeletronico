@@ -1,3 +1,4 @@
+import { HelpTip } from "@/components/dashboard/HelpTip";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import DashboardLayout from "@/components/dashboard/DashboardLayout";
@@ -219,7 +220,7 @@ function ScheduleDialog({
               <Input id="std-name" value={s.name} onChange={(e) => setS({ ...s, name: e.target.value })} placeholder="Ex.: Administrativo 44h" />
             </div>
             <div className="space-y-1">
-              <label className="text-xs font-medium">Tipo</label>
+              <label className="text-xs font-medium">Tipo <HelpTip text="Semanal: horário fixo por dia da semana. Ciclo: sequência de dias que se repete (ex.: 12x36, 6x1, 5x2)." /></label>
               <Select value={s.kind} onValueChange={(v) => setKind(v as StdKind)}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
@@ -249,7 +250,7 @@ function ScheduleDialog({
             <div className="space-y-3">
               <div className="flex flex-wrap items-end gap-4">
                 <div className="space-y-1">
-                  <label className="text-xs font-medium" htmlFor="std-anchor">Data do 1º dia do ciclo</label>
+                  <label className="text-xs font-medium" htmlFor="std-anchor">Data do 1º dia do ciclo <HelpTip text="Data em que o ciclo começa (dia 1). O sistema conta a partir dela para saber quais dias são de trabalho." /></label>
                   <Input id="std-anchor" type="date" className="w-44" value={s.config.anchor_date || ""} onChange={(e) => setS({ ...s, config: { ...s.config, anchor_date: e.target.value } })} />
                 </div>
                 <div className="flex items-center gap-2">
@@ -286,7 +287,7 @@ function ScheduleDialog({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-xs font-medium" htmlFor="std-tol">Tolerância por marcação (min)</label>
+              <label className="text-xs font-medium" htmlFor="std-tol">Tolerância por marcação (min) <HelpTip text="Variações de até este valor por marcação (o dobro no dia) não geram falta nem extra. CLT art. 58, §1º: até 5 min." /></label>
               <Input id="std-tol" type="number" min={0} max={10} value={s.tolerance_minutes} onChange={(e) => setS({ ...s, tolerance_minutes: Number(e.target.value) || 0 })} />
             </div>
             <label className="flex items-center gap-2 text-sm sm:pt-6">

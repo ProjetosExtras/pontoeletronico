@@ -1,3 +1,4 @@
+import { HelpTip } from "@/components/dashboard/HelpTip";
 import DashboardLayout from "@/components/dashboard/DashboardLayout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,7 +59,7 @@ const Reports = () => {
                     <FileText className="h-5 w-5 text-blue-600" />
                     AFD
                 </CardTitle>
-                <CardDescription>Arquivo Fonte de Dados</CardDescription>
+                <CardDescription className="flex items-center gap-1">Arquivo Fonte de Dados <HelpTip text="AFD: todas as marcações do REP no formato da Portaria 671. É o arquivo entregue à fiscalização." /></CardDescription>
             </CardHeader>
             <CardContent>
                 <p className="text-sm text-muted-foreground mb-4">
@@ -82,7 +83,7 @@ const Reports = () => {
                     <FileText className="h-5 w-5 text-green-600" />
                     AEJ
                 </CardTitle>
-                <CardDescription>Arquivo Eletrônico de Jornada</CardDescription>
+                <CardDescription className="flex items-center gap-1">Arquivo Eletrônico de Jornada <HelpTip text="AEJ: jornadas contratuais e marcações tratadas, no formato da Portaria 671." /></CardDescription>
             </CardHeader>
             <CardContent>
                 <p className="text-sm text-muted-foreground mb-4">
@@ -106,7 +107,7 @@ const Reports = () => {
                     <FileText className="h-5 w-5 text-purple-600" />
                     Espelho de Ponto
                 </CardTitle>
-                <CardDescription>Relatório Mensal</CardDescription>
+                <CardDescription className="flex items-center gap-1">Relatório Mensal <HelpTip text="Espelho de ponto do mês em PDF, com batidas, normais, faltas, extras e adicional noturno. Segue as Regras do Sistema." /></CardDescription>
             </CardHeader>
             <CardContent>
                 <p className="text-sm text-muted-foreground mb-4">
@@ -125,7 +126,7 @@ const Reports = () => {
                     <Clock className="h-5 w-5 text-orange-600" />
                     Relatório de Horas Extras
                 </CardTitle>
-                <CardDescription>Resumo Mensal de Extras</CardDescription>
+                <CardDescription className="flex items-center gap-1">Resumo Mensal de Extras <HelpTip text="Horas extras do mês por dia, já com a tolerância de marcação." /></CardDescription>
             </CardHeader>
             <CardContent>
                 <p className="text-sm text-muted-foreground mb-4">
@@ -143,7 +144,7 @@ const Reports = () => {
               <AlertTriangle className="h-5 w-5 text-amber-600" />
               Relatório de Atrasos
             </CardTitle>
-            <CardDescription>Resumo Mensal de Atrasos</CardDescription>
+            <CardDescription className="flex items-center gap-1">Resumo Mensal de Atrasos <HelpTip text="Atrasos, saídas antecipadas e faltas do mês por dia." /></CardDescription>
           </CardHeader>
           <CardContent>
             <p className="text-sm text-muted-foreground mb-4">

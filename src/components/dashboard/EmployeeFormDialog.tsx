@@ -1,3 +1,4 @@
+import { HelpTip } from "@/components/dashboard/HelpTip";
 import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -267,7 +268,7 @@ export function EmployeeFormDialog({ onSuccess, employeeToEdit, open: controlled
                 name="pis"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>PIS</FormLabel>
+                    <FormLabel className="flex items-center gap-1">PIS <HelpTip text="Número do PIS/PASEP/NIT. Obrigatório no AFD e no AEJ (Portaria 671)." /></FormLabel>
                     <FormControl>
                       <Input placeholder="000.00000.00-0" {...field} />
                     </FormControl>
@@ -283,7 +284,7 @@ export function EmployeeFormDialog({ onSuccess, employeeToEdit, open: controlled
                 name="code"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Matrícula</FormLabel>
+                    <FormLabel className="flex items-center gap-1">Matrícula <HelpTip text="Código interno do funcionário. Algumas matrículas têm regras fixas de escala; veja em Regras do Sistema." /></FormLabel>
                     <FormControl>
                       <Input placeholder="Ex: 00123" {...field} />
                     </FormControl>
@@ -296,7 +297,7 @@ export function EmployeeFormDialog({ onSuccess, employeeToEdit, open: controlled
                 name="admission_date"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Data de Admissão</FormLabel>
+                    <FormLabel className="flex items-center gap-1">Data de Admissão <HelpTip text="Dias antes da admissão não geram falta na folha de ponto." /></FormLabel>
                     <FormControl>
                       <Input type="date" {...field} />
                     </FormControl>
@@ -325,7 +326,7 @@ export function EmployeeFormDialog({ onSuccess, employeeToEdit, open: controlled
                 name="pin"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>PIN (Opcional)</FormLabel>
+                    <FormLabel className="flex items-center gap-1">PIN (Opcional) <HelpTip text="Senha numérica para o funcionário bater o ponto na tela de registro." /></FormLabel>
                     <FormControl>
                       <Input type="password" placeholder="Para registro por PIN" {...field} />
                     </FormControl>
@@ -341,7 +342,7 @@ export function EmployeeFormDialog({ onSuccess, employeeToEdit, open: controlled
                 name="shift_type"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Tipo de Escala (Padrão)</FormLabel>
+                    <FormLabel className="flex items-center gap-1">Tipo de Escala (Padrão) <HelpTip text="Escala usada quando não há escala personalizada nem escala padrão vinculada." /></FormLabel>
                     <Select onValueChange={field.onChange} value={field.value}>
                       <FormControl>
                         <SelectTrigger>
@@ -380,7 +381,7 @@ export function EmployeeFormDialog({ onSuccess, employeeToEdit, open: controlled
                 name="work_shift_id"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Escala Personalizada</FormLabel>
+                    <FormLabel className="flex items-center gap-1">Escala Personalizada <HelpTip text="Escala cadastrada em Escalas. Tem prioridade sobre o tipo de escala; a Escala Padrão vinculada prevalece sobre ambas." /></FormLabel>
                     <Select 
                         onValueChange={(val) => field.onChange(val === "none" ? null : val)} 
                         value={field.value || "none"}

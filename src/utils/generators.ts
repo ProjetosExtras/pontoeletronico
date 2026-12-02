@@ -21,6 +21,7 @@ import {
     scheduleRowsHtml,
 } from './standardSchedule';
 import { holidayObs, loadHolidays } from './holidays';
+import { loadRuleSettings, toleranceFor } from './timesheetRules';
 
 // Helper to pad strings
 const pad = (str: string | number, length: number, char: string = '0') => {
@@ -356,6 +357,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
          const { data: { user } } = await supabase.auth.getUser();
          const { data: profile } = await supabase.from('profiles').select('company_id').eq('id', user?.id).single();
          if (!profile?.company_id) throw new Error("Empresa não encontrada");
+         const rules = await loadRuleSettings(profile.company_id);
  
          const { data: company } = await supabase.from('companies').select('*').eq('id', profile.company_id).single();
          
@@ -406,8 +408,8 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
         const daysInMonth = eachDayOfInterval({ start: startPeriod, end: endPeriod });
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
-        const stdMap = await loadStandardSchedules(profile.company_id);
-        const holidayMap = await loadHolidays(profile.company_id, startPeriod, endPeriod);
+        const stdMap = rules.escala_padrao ? await loadStandardSchedules(profile.company_id) : new Map() as Awaited<ReturnType<typeof loadStandardSchedules>>;
+        const holidayMap = rules.feriados ? await loadHolidays(profile.company_id, startPeriod, endPeriod) : new Map() as Awaited<ReturnType<typeof loadHolidays>>;
 
         // Initialize PDF
         // @ts-ignore
@@ -536,7 +538,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                 isSegDom0630_1550 = empData.shift_type === 'seg_dom_0630_1550';
             } else {
                 // Heuristic fallback
-                is12x36 = workedDaysCount >= 3 && longShiftDaysCount >= 3 && longShiftDaysCount / workedDaysCount >= 0.5;
+                is12x36 = rules.deteccao_12x36 && workedDaysCount >= 3 && longShiftDaysCount >= 3 && longShiftDaysCount / workedDaysCount >= 0.5;
             }
 
             // FORCE some IDs TO BE 12x36 Diurno (07:00 - 19:00) only if no explicit configuration
@@ -596,7 +598,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
             }
 
             // Jornada compensada flexível (escala semanal cadastrada ou escala padrão)
-            const flexConfig = stdSchedule
+            const flexConfig = !rules.compensacao_flexivel ? null : stdSchedule
                 ? getFlexConfig({ flex: stdSchedule.flex })
                 : (isCustomWeekly ? getFlexConfig(customSchedule) : null);
             const flexInputs: FlexDayInput[] = [];
@@ -1425,6 +1427,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                 let effectiveIntervalMinutes = intervalMinutes;
 
                 if (
+                    rules.intervalo_pre_assinalado &&
                     is12x36 &&
                     shouldWork &&
                     stipulatedInterval > 0 &&
@@ -1455,7 +1458,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                     faltasMinutes = expectedMinutes;
                     atrasoMinutes = faltasMinutes;
                 } else if (shouldWork && hasAnyEntry) {
-                    const tolLimit = stdSchedule ? stdSchedule.tolerance_minutes : 5;
+                    const tolLimit = toleranceFor(rules, stdSchedule);
                     const tolBatida = (mins: number) => (mins <= tolLimit ? 0 : mins);
                     const minDaily = tolLimit * 2;
                     const expectedEndDate = new Date(expectedStartDate.getTime() + (expectedMinutes + stipulatedInterval) * 60000);
@@ -1605,7 +1608,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                         expectedStart: shouldWork ? expectedStartDate : undefined,
                         expectedEnd: shouldWork ? new Date(expectedStartDate.getTime() + (expectedMinutes + stipulatedInterval) * 60000) : undefined,
                         expectedIntervalMinutes: stipulatedInterval,
-                        toleranceMinutes: stdSchedule ? stdSchedule.tolerance_minutes : 5,
+                        toleranceMinutes: toleranceFor(rules, stdSchedule),
                     });
                     const baseObs = obsParts.filter(p => !p.startsWith('ATRASO') && p !== 'FALTA');
                     flexRows.push({
@@ -1674,7 +1677,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
             }
 
             const flexLegend = flexConfig
-                ? `<br>Jornada compensada flexível: faltas e extras apurados pelo saldo ${flexConfig.period === 'mensal' ? 'mensal' : 'semanal'} e lançados nos dias em que ocorreram, sem compensação entre períodos. Variações de até ${stdSchedule ? stdSchedule.tolerance_minutes : 5} min por marcação (máx. ${(stdSchedule ? stdSchedule.tolerance_minutes : 5) * 2} min/dia) não contam. Limites legais: ${formatMinutes(flexConfig.dailyLimitMinutes)}/dia, ${formatMinutes(flexConfig.weeklyLimitMinutes)}/semana.${flexConfig.agreementReference ? ` Acordo: ${flexConfig.agreementReference}.` : ''}`
+                ? `<br>Jornada compensada flexível: faltas e extras apurados pelo saldo ${flexConfig.period === 'mensal' ? 'mensal' : 'semanal'} e lançados nos dias em que ocorreram, sem compensação entre períodos. ${toleranceFor(rules, stdSchedule) > 0 ? `Variações de até ${toleranceFor(rules, stdSchedule)} min por marcação (máx. ${toleranceFor(rules, stdSchedule) * 2} min/dia) não contam.` : 'Sem tolerância de marcação.'} Limites legais: ${formatMinutes(flexConfig.dailyLimitMinutes)}/dia, ${formatMinutes(flexConfig.weeklyLimitMinutes)}/semana.${flexConfig.agreementReference ? ` Acordo: ${flexConfig.agreementReference}.` : ''}`
                 : '';
 
             html += `
@@ -1761,6 +1764,7 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
         const { data: { user } } = await supabase.auth.getUser();
         const { data: profile } = await supabase.from('profiles').select('company_id').eq('id', user?.id).single();
         if (!profile?.company_id) throw new Error("Empresa não encontrada");
+        const rules = await loadRuleSettings(profile.company_id);
 
         const { data: company } = await supabase.from('companies').select('*').eq('id', profile.company_id).single();
 
@@ -1816,8 +1820,8 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
             return Math.round(minutes * (60 / 52.5));
         };
 
-        const stdMapExtras = await loadStandardSchedules(profile.company_id);
-        const holidayMapExtras = await loadHolidays(profile.company_id, startPeriod, endPeriod);
+        const stdMapExtras = rules.escala_padrao ? await loadStandardSchedules(profile.company_id) : new Map() as Awaited<ReturnType<typeof loadStandardSchedules>>;
+        const holidayMapExtras = rules.feriados ? await loadHolidays(profile.company_id, startPeriod, endPeriod) : new Map() as Awaited<ReturnType<typeof loadHolidays>>;
         for (const emp of employeesList) {
              const empEntries = entriesByEmployee.get(emp.id) || [];
              let totalExtras = 0;
@@ -1914,7 +1918,7 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
                  isSegSex08_12 = empData.shift_type === 'seg_sex_08_12';
                  isSegDom0630_1550 = empData.shift_type === 'seg_dom_0630_1550';
              } else {
-                 is12x36 = workedDaysCount >= 3 && longShiftDaysCount >= 3 && longShiftDaysCount / workedDaysCount >= 0.5;
+                 is12x36 = rules.deteccao_12x36 && workedDaysCount >= 3 && longShiftDaysCount >= 3 && longShiftDaysCount / workedDaysCount >= 0.5;
              }
 
              const hasExplicitConfig = (shiftTypeOverride && shiftTypeOverride !== 'auto') || (empData.work_shifts && empData.work_shift_id) || (empData.shift_type && empData.shift_type !== 'auto');
@@ -1947,7 +1951,7 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
                  isSegSex08_11 = false; isSegSex08_12 = false; isSegDom0630_1550 = false;
                  isCustomWeekly = false; is3hAlternating = false; customSchedule = null;
              }
-             const flexConfigExtras = stdExtras
+             const flexConfigExtras = !rules.compensacao_flexivel ? null : stdExtras
                  ? getFlexConfig({ flex: stdExtras.flex })
                  : (isCustomWeekly ? getFlexConfig(customSchedule) : null);
              const flexInputsExtras: FlexDayInput[] = [];
@@ -2261,7 +2265,7 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
                      workedMinutes += calcPair(entrada1, saida2);
                  }
 
-                const tolLimit = stdExtras ? stdExtras.tolerance_minutes : 5;
+                const tolLimit = toleranceFor(rules, stdExtras);
                 const tolBatida = (mins: number) => (mins <= tolLimit ? 0 : mins);
                 const minDaily = tolLimit * 2;
 
@@ -2292,6 +2296,7 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
 
                 let effectiveWorkedMinutes = workedMinutes;
                 if (
+                    rules.intervalo_pre_assinalado &&
                     is12x36 &&
                     shouldWork &&
                     stipulatedInterval > 0 &&
@@ -2430,6 +2435,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
     const { data: { user } } = await supabase.auth.getUser();
     const { data: profile } = await supabase.from('profiles').select('company_id').eq('id', user?.id).single();
     if (!profile?.company_id) throw new Error("Empresa não encontrada");
+    const rules = await loadRuleSettings(profile.company_id);
     const { data: company } = await supabase.from('companies').select('*').eq('id', profile.company_id).single();
     const [year, month] = monthStr.split('-').map(Number);
     const startPeriod = new Date(year, month - 1, 1);
@@ -2524,7 +2530,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
         isSegSex08_12 = emp.shift_type === 'seg_sex_08_12';
         isSegDom0630_1550 = emp.shift_type === 'seg_dom_0630_1550';
     } else {
-        is12x36 = workedDaysCount >= 3 && longShiftDaysCount >= 3 && longShiftDaysCount / workedDaysCount >= 0.5;
+        is12x36 = rules.deteccao_12x36 && workedDaysCount >= 3 && longShiftDaysCount >= 3 && longShiftDaysCount / workedDaysCount >= 0.5;
     }
     const isId3 = empCode === '3';
     const isId2 = empCode === '2';
@@ -2541,8 +2547,8 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
     }
     const rows: { date: string; atraso: string }[] = [];
     // Escala padrão tem prioridade sobre qualquer outra configuração
-    const stdAtrasos = (await loadStandardSchedules(profile.company_id)).get(employeeId) ?? null;
-    const holidayMapAtrasos = await loadHolidays(profile.company_id, startPeriod, endPeriod);
+    const stdAtrasos = rules.escala_padrao ? (await loadStandardSchedules(profile.company_id)).get(employeeId) ?? null : null;
+    const holidayMapAtrasos = rules.feriados ? await loadHolidays(profile.company_id, startPeriod, endPeriod) : new Map() as Awaited<ReturnType<typeof loadHolidays>>;
     if (stdAtrasos) {
         assertValidForTimesheet(stdAtrasos, emp.name);
         isNightShift = hasNightWork(stdAtrasos);
@@ -2552,7 +2558,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
         isSegSex08_11 = false; isSegSex08_12 = false; isSegDom0630_1550 = false;
         isCustomWeekly = false; customSchedule = null;
     }
-    const flexConfigAtrasos = stdAtrasos
+    const flexConfigAtrasos = !rules.compensacao_flexivel ? null : stdAtrasos
         ? getFlexConfig({ flex: stdAtrasos.flex })
         : (isCustomWeekly ? getFlexConfig(customSchedule) : null);
     const flexInputsAtrasos: FlexDayInput[] = [];
@@ -2729,7 +2735,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
         if (shouldWork && isPast && !hasAnyEntry && !hasAbono && !isHolidayOff) {
             atrasoMinutes = expectedMinutes;
         } else if (shouldWork && hasAnyEntry) {
-            const tolLimit = stdAtrasos ? stdAtrasos.tolerance_minutes : 5;
+            const tolLimit = toleranceFor(rules, stdAtrasos);
             const tolBatida = (mins: number) => (mins <= tolLimit ? 0 : mins);
             const minDaily = tolLimit * 2;
             const expectedEndDate = new Date(expectedStartDate.getTime() + (expectedMinutes + stipulatedInterval) * 60000);
@@ -2753,6 +2759,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
 
             let effectiveWorkedMinutes = workedMinutes;
             if (
+                rules.intervalo_pre_assinalado &&
                 is12x36 &&
                 shouldWork &&
                 stipulatedInterval > 0 &&
@@ -2814,7 +2821,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
                 expectedStart: flexExpected > 0 ? expectedStartDate : undefined,
                 expectedEnd: flexExpected > 0 ? new Date(expectedStartDate.getTime() + (flexExpected + stipulatedInterval) * 60000) : undefined,
                 expectedIntervalMinutes: stipulatedInterval,
-                toleranceMinutes: stdAtrasos ? stdAtrasos.tolerance_minutes : 5,
+                toleranceMinutes: toleranceFor(rules, stdAtrasos),
                 key,
                 date: day,
                 expectedMinutes: flexExpected,

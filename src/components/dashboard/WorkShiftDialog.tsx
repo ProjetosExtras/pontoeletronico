@@ -1,3 +1,4 @@
+import { HelpTip } from "@/components/dashboard/HelpTip";
 
 import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
@@ -276,7 +277,7 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
                 name="type"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Tipo</FormLabel>
+                    <FormLabel className="flex items-center gap-1">Tipo <HelpTip text="Semanal: horário por dia da semana. 12x36: 12h de trabalho e 36h de descanso." /></FormLabel>
                     <Select onValueChange={field.onChange} defaultValue={field.value}>
                       <FormControl>
                         <SelectTrigger>
@@ -421,7 +422,7 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
                   <div className="space-y-3 pt-2 border-t">
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-1">
-                        <label className="text-xs font-medium">Período de apuração e compensação</label>
+                        <label className="text-xs font-medium">Período de apuração e compensação <HelpTip text="Semanal: o saldo fecha toda semana. Mensal: fecha no fim do mês. Não se compensa entre períodos." /></label>
                         <Select
                           value={flexConfig.period}
                           onValueChange={(v) => updateFlex({ period: v as FlexConfig['period'] })}
@@ -434,7 +435,7 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
                         </Select>
                       </div>
                       <div className="space-y-1">
-                        <label className="text-xs font-medium">Limite diário (horas)</label>
+                        <label className="text-xs font-medium">Limite diário (horas) <HelpTip text="Acima disso no dia vira extra sem compensação (CLT art. 59: 8h + 2h)." /></label>
                         <Input
                           type="time"
                           className="h-9"
@@ -443,7 +444,7 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-xs font-medium">Limite semanal (horas)</label>
+                        <label className="text-xs font-medium">Limite semanal (horas) <HelpTip text="Acima disso na semana vira extra sem compensação (CF art. 7º, XIII: 44h)." /></label>
                         <Input
                           type="number"
                           min={1}
@@ -454,7 +455,7 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-xs font-medium">Interjornada mínima (horas)</label>
+                        <label className="text-xs font-medium">Interjornada mínima (horas) <HelpTip text="Descanso mínimo entre duas jornadas (CLT art. 66: 11h). Abaixo disso a folha mostra um alerta." /></label>
                         <Input
                           type="time"
                           className="h-9"

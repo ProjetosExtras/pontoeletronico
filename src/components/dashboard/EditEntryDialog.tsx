@@ -1,3 +1,4 @@
+import { HelpTip } from "@/components/dashboard/HelpTip";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -164,7 +165,7 @@ export function EditEntryDialog({ entry, onUpdate }: EditEntryDialogProps) {
               name="type"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Tipo de Marcação</FormLabel>
+                  <FormLabel className="flex items-center gap-1">Tipo de Marcação <HelpTip text="Entrada, saída, intervalo, retorno ou abono. O abono cobre o dia inteiro e não gera falta." /></FormLabel>
                   <Select
                     onValueChange={field.onChange}
                     defaultValue={field.value}
@@ -192,7 +193,7 @@ export function EditEntryDialog({ entry, onUpdate }: EditEntryDialogProps) {
               name="justification"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Justificativa / Observação</FormLabel>
+                  <FormLabel className="flex items-center gap-1">Justificativa / Observação <HelpTip text="Motivo do ajuste. Batidas ajustadas aparecem com (*) na folha, como exige a Portaria 671." /></FormLabel>
                   <FormControl>
                     <Input placeholder="Ex: Ajuste de horário, esquecimento..." {...field} />
                   </FormControl>
