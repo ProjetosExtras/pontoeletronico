@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import Logo from "@/components/Logo";
@@ -9,7 +9,11 @@ import { supabase } from "@/lib/supabase";
 import FaceCapture from "@/components/FaceCapture";
 
 type PunchType = "entrada" | "intervalo" | "retorno" | "saida";
-type Step = "empresa" | "matricula" | "cpf" | "face" | "ponto" | "sucesso";
+/**
+ * Fluxo: empresa (CNPJ, a cada 30 dias) -> rosto -> botões de ponto.
+ * Alternativa se o rosto não funcionar: matrícula -> 3 dígitos do CPF -> botões.
+ */
+type Step = "empresa" | "face" | "matricula" | "cpf" | "ponto" | "sucesso";
 
 interface Company {
   id: string;
@@ -23,11 +27,16 @@ interface Punch {
   timestamp: string;
 }
 
+/** Como o funcionário foi identificado (é reenviado ao gravar a batida). */
+type Auth = { kind: "face"; descriptor: number[] } | { kind: "cpf"; code: string; cpf3: string };
+
 const COMPANY_KEY = "ponto.empresa";
 const RESET_AFTER_MS = 4000;
+/** Tela de botões parada por mais que isto volta ao início. */
+const IDLE_PUNCH_MS = 30000;
 /** O CNPJ é pedido de novo a cada 30 dias neste aparelho. */
 const COMPANY_DAYS = 30;
-/** Tentativas de rosto antes de voltar para a matrícula. */
+/** Tentativas de rosto antes de pedir matrícula e CPF. */
 const MAX_FACE_TRIES = 3;
 
 const TYPE_LABELS: Record<PunchType, string> = {
@@ -88,21 +97,23 @@ const suggestedType = (punches: Punch[]): PunchType => {
   return order[punches.length % 4];
 };
 
-const rpcError = (error: { code?: string; message?: string } | null) => {
+const rpcError = (error: { code?: string; message?: string; details?: string } | null) => {
   if (!error) return "";
   if (error.code === "PGRST202" || /Could not find the function/i.test(error.message || "")) {
-    if (/kiosk_verify_face|p_descriptor/.test(`${error.message} ${(error as { details?: string }).details || ""}`)) {
-      return "A biometria facial ainda não foi instalada no banco (create_face_biometrics.sql).";
+    if (/_face/.test(`${error.message} ${error.details || ""}`)) {
+      return "A biometria facial ainda não foi instalada no banco (update_kiosk_face_first.sql).";
     }
     return "A tela de ponto ainda não foi instalada no banco (create_clockin_kiosk_functions.sql).";
   }
   return error.message || "Erro inesperado.";
 };
 
+const DEVICE = () => `Tela de Ponto Web - ${navigator.userAgent}`.slice(0, 170);
+
 const ClockIn = () => {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [company, setCompany] = useState<Company | null>(() => loadCompany());
-  const [step, setStep] = useState<Step>(() => (loadCompany() ? "matricula" : "empresa"));
+  const [step, setStep] = useState<Step>(() => (loadCompany() ? "face" : "empresa"));
   const [cnpj, setCnpj] = useState("");
   const [code, setCode] = useState("");
   const [cpf3, setCpf3] = useState("");
@@ -110,29 +121,59 @@ const ClockIn = () => {
   const [todayPunches, setTodayPunches] = useState<Punch[]>([]);
   const [lastPunch, setLastPunch] = useState<Punch | null>(null);
   const [busy, setBusy] = useState(false);
-  const [descriptor, setDescriptor] = useState<number[] | null>(null);
-  const [faceTry, setFaceTry] = useState(0);
+  const [auth, setAuth] = useState<Auth | null>(null);
+  // Rosto
+  const [faceTry, setFaceTry] = useState(1);
   const [faceFailed, setFaceFailed] = useState<string | null>(null);
+  const [faceFails, setFaceFails] = useState(0);
+  /** Câmera indisponível ou nenhuma biometria cadastrada: começa pela matrícula. */
+  const [faceUnavailable, setFaceUnavailable] = useState<string | null>(null);
   const resetTimer = useRef<ReturnType<typeof setTimeout>>();
+  const idleTimer = useRef<ReturnType<typeof setTimeout>>();
+
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => {
       clearInterval(timer);
       if (resetTimer.current) clearTimeout(resetTimer.current);
+      if (idleTimer.current) clearTimeout(idleTimer.current);
     };
   }, []);
 
+  /** Volta ao início (rosto ou matrícula), mantendo a empresa. */
+  const resetEmployee = useCallback(() => {
+    if (resetTimer.current) clearTimeout(resetTimer.current);
+    if (idleTimer.current) clearTimeout(idleTimer.current);
+    setCode("");
+    setCpf3("");
+    setEmployeeName("");
+    setTodayPunches([]);
+    setLastPunch(null);
+    setAuth(null);
+    setFaceFailed(null);
+    setFaceFails(0);
+    setFaceTry((t) => t + 1);
+    setStep(company ? (faceUnavailable ? "matricula" : "face") : "empresa");
+  }, [company, faceUnavailable]);
+
   // Passaram 30 dias: pede o CNPJ de novo (só fora do meio de uma marcação)
-  const dayChanged = !!company && !companyValid(company);
+  const expired = !!company && !companyValid(company);
   useEffect(() => {
-    if (dayChanged && (step === "matricula" || step === "empresa")) {
+    if (expired && (step === "face" || step === "matricula" || step === "empresa")) {
       localStorage.removeItem(COMPANY_KEY);
       setCompany(null);
       setCnpj("");
       setStep("empresa");
     }
-  }, [dayChanged, step]);
+  }, [expired, step]);
+
+  // Tela de botões esquecida aberta: volta ao início
+  useEffect(() => {
+    if (step !== "ponto") return;
+    idleTimer.current = setTimeout(resetEmployee, IDLE_PUNCH_MS);
+    return () => { if (idleTimer.current) clearTimeout(idleTimer.current); };
+  }, [step, resetEmployee]);
 
   const formatTime = (date: Date) =>
     date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -140,28 +181,24 @@ const ClockIn = () => {
   const formatDate = (date: Date) =>
     date.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long", year: "numeric" });
 
-  /** Volta para a matrícula, mantendo a empresa do dia. */
-  const resetEmployee = () => {
-    if (resetTimer.current) clearTimeout(resetTimer.current);
-    setCode("");
-    setCpf3("");
-    setEmployeeName("");
-    setTodayPunches([]);
-    setLastPunch(null);
-    setDescriptor(null);
-    setFaceTry(0);
-    setFaceFailed(null);
-    setStep(company ? "matricula" : "empresa");
-  };
-
   const changeCompany = () => {
     localStorage.removeItem(COMPANY_KEY);
     setCompany(null);
     setCnpj("");
+    setFaceUnavailable(null);
     resetEmployee();
     setStep("empresa");
   };
 
+  const goToCpfFallback = (reason?: string) => {
+    setFaceFailed(null);
+    setCode("");
+    setCpf3("");
+    if (reason) toast.info(reason, { description: "Use a matrícula e os 3 primeiros dígitos do CPF." });
+    setStep("matricula");
+  };
+
+  // ---------------- Empresa ----------------
   const handleCompany = async (e: React.FormEvent) => {
     e.preventDefault();
     const digits = cnpj.replace(/\D/g, "");
@@ -181,7 +218,9 @@ const ClockIn = () => {
       const c: Company = { id: row.company_id, name: row.company_name, date: todayKey() };
       localStorage.setItem(COMPANY_KEY, JSON.stringify(c));
       setCompany(c);
-      setStep("matricula");
+      setFaceUnavailable(null);
+      setFaceTry((t) => t + 1);
+      setStep("face");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -189,6 +228,49 @@ const ClockIn = () => {
     }
   };
 
+  // ---------------- Rosto ----------------
+  const handleFace = async (descriptors: number[][]) => {
+    if (!company) return;
+    const d = descriptors[0];
+    setBusy(true);
+    try {
+      const { data, error } = await supabase.rpc("kiosk_identify_by_face", { p_company_id: company.id, p_descriptor: d });
+      if (error) throw new Error(rpcError(error));
+      const res = data as { ok: boolean; name?: string; punches?: Punch[]; message?: string; reason?: string };
+      if (!res?.ok) {
+        if (res?.reason === "no_enrollments") {
+          setFaceUnavailable(res.message || "Nenhuma biometria cadastrada.");
+          goToCpfFallback();
+          return;
+        }
+        const fails = faceFails + 1;
+        if (fails >= MAX_FACE_TRIES) {
+          setFaceFails(0);
+          goToCpfFallback("Rosto não reconhecido.");
+          return;
+        }
+        setFaceFails(fails);
+        setFaceFailed(res?.message || "Rosto não reconhecido.");
+        return;
+      }
+      setAuth({ kind: "face", descriptor: d });
+      setEmployeeName(res.name || "");
+      setTodayPunches(res.punches || []);
+      setStep("ponto");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFaceFailed(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCameraError = (message: string) => {
+    setFaceUnavailable(message);
+    goToCpfFallback();
+  };
+
+  // ---------------- Matrícula + CPF ----------------
   const handleCode = (e: React.FormEvent) => {
     e.preventDefault();
     if (!code.trim()) return;
@@ -207,19 +289,13 @@ const ClockIn = () => {
         p_cpf3: cpf3,
       });
       if (error) throw new Error(rpcError(error));
-      const res = data as { ok: boolean; name?: string; punches?: Punch[]; face_enrolled?: boolean };
+      const res = data as { ok: boolean; name?: string; punches?: Punch[] };
       if (!res?.ok) {
         toast.error("Matrícula ou CPF não conferem.", { description: "Após 5 tentativas erradas a matrícula fica bloqueada por 15 minutos." });
         setCpf3("");
         return;
       }
-      if (res.face_enrolled) {
-        setDescriptor(null);
-        setFaceFailed(null);
-        setFaceTry((t) => t + 1);
-        setStep("face");
-        return;
-      }
+      setAuth({ kind: "cpf", code: code.trim(), cpf3 });
       setEmployeeName(res.name || "");
       setTodayPunches(res.punches || []);
       setStep("ponto");
@@ -230,55 +306,25 @@ const ClockIn = () => {
     }
   };
 
-  const handleFace = async (descriptors: number[][]) => {
-    if (!company) return;
-    const d = descriptors[0];
-    setBusy(true);
-    try {
-      const { data, error } = await supabase.rpc("kiosk_verify_face", {
-        p_company_id: company.id,
-        p_code: code.trim(),
-        p_cpf3: cpf3,
-        p_descriptor: d,
-      });
-      if (error) throw new Error(rpcError(error));
-      const res = data as { ok: boolean; name?: string; punches?: Punch[]; message?: string };
-      if (!res?.ok) {
-        const tries = faceTry;
-        if (tries >= MAX_FACE_TRIES) {
-          toast.error(res?.message || "Rosto não reconhecido.", { description: "Procure o gestor para conferir o cadastro da biometria." });
-          resetEmployee();
-          return;
-        }
-        setFaceFailed(res?.message || "Rosto não reconhecido.");
-        return;
-      }
-      setDescriptor(d);
-      setEmployeeName(res.name || "");
-      setTodayPunches(res.punches || []);
-      setStep("ponto");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      toast.error(msg);
-      setFaceFailed(msg);
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  // ---------------- Batida ----------------
   const handlePunch = async (type: PunchType) => {
-    if (!company) return;
+    if (!company || !auth) return;
     setBusy(true);
     try {
-      const { data, error } = await supabase.rpc("kiosk_register_punch", {
-        p_company_id: company.id,
-        p_code: code.trim(),
-        p_cpf3: cpf3,
-        p_type: type,
-        p_device: `Tela de Ponto Web - ${navigator.userAgent}`.slice(0, 170),
-        // Só envia o rosto quando houve verificação (compatível com o banco sem biometria)
-        ...(descriptor ? { p_descriptor: descriptor } : {}),
-      });
+      const { data, error } = auth.kind === "face"
+        ? await supabase.rpc("kiosk_register_punch_face", {
+            p_company_id: company.id,
+            p_descriptor: auth.descriptor,
+            p_type: type,
+            p_device: DEVICE(),
+          })
+        : await supabase.rpc("kiosk_register_punch", {
+            p_company_id: company.id,
+            p_code: auth.code,
+            p_cpf3: auth.cpf3,
+            p_type: type,
+            p_device: DEVICE(),
+          });
       if (error) throw new Error(rpcError(error));
       const res = data as { ok: boolean; timestamp?: string; message?: string };
       if (!res?.ok || !res.timestamp) throw new Error(res?.message || "Não foi possível registrar o ponto.");
@@ -330,8 +376,8 @@ const ClockIn = () => {
       <main className="flex-1 flex items-center justify-center p-4">
         <div className="w-full max-w-lg">
           {/* Clock Display */}
-          <div className="text-center mb-8 animate-fade-in">
-            <div className="text-6xl md:text-8xl font-bold text-foreground clock-display mb-2">
+          <div className={`text-center animate-fade-in ${step === "face" ? "mb-4" : "mb-8"}`}>
+            <div className={`font-bold text-foreground clock-display mb-2 ${step === "face" ? "text-5xl md:text-6xl" : "text-6xl md:text-8xl"}`}>
               {formatTime(currentTime)}
             </div>
             <p className="text-lg text-muted-foreground capitalize">{formatDate(currentTime)}</p>
@@ -369,9 +415,45 @@ const ClockIn = () => {
               </form>
             )}
 
+            {step === "face" && (
+              <div className="space-y-4">
+                <div className="text-center">
+                  <h2 className="text-xl font-semibold text-foreground">Bata o ponto pelo rosto</h2>
+                  <p className="text-muted-foreground">Olhe para a câmera</p>
+                </div>
+                {faceFailed ? (
+                  <div className="text-center space-y-3 py-4">
+                    <ScanFace className="h-12 w-12 text-destructive mx-auto" />
+                    <p className="font-medium text-foreground">{faceFailed}</p>
+                    <p className="text-sm text-muted-foreground">
+                      Fique de frente, sem boné ou óculos escuros, com boa luz. Tentativa {faceFails} de {MAX_FACE_TRIES}.
+                    </p>
+                    <Button type="button" variant="clock" className="w-full" onClick={() => { setFaceFailed(null); setFaceTry((t) => t + 1); }}>
+                      <ScanFace className="h-5 w-5" />
+                      Tentar de novo
+                    </Button>
+                  </div>
+                ) : busy ? (
+                  <div className="flex flex-col items-center gap-2 py-10 text-muted-foreground">
+                    <Loader2 className="h-8 w-8 animate-spin" />
+                    <span>Identificando...</span>
+                  </div>
+                ) : (
+                  <FaceCapture key={faceTry} onDone={handleFace} onError={handleCameraError} />
+                )}
+                <Button type="button" variant="outline" className="w-full" onClick={() => goToCpfFallback()} disabled={busy}>
+                  <KeyRound className="h-4 w-4" />
+                  Usar matrícula e CPF
+                </Button>
+              </div>
+            )}
+
             {step === "matricula" && (
               <form onSubmit={handleCode} className="space-y-6">
                 <StepHeader icon={User} title="Identificação" subtitle="Digite sua matrícula para registrar o ponto" />
+                {faceUnavailable && (
+                  <p className="text-xs text-center text-muted-foreground -mt-3">Biometria indisponível: {faceUnavailable}</p>
+                )}
                 <Input
                   type="text"
                   inputMode="numeric"
@@ -385,11 +467,21 @@ const ClockIn = () => {
                   <Clock className="h-5 w-5" />
                   Continuar
                 </Button>
+                {!faceUnavailable ? (
+                  <Button type="button" variant="ghost" className="w-full" onClick={resetEmployee}>
+                    <ScanFace className="h-4 w-4" />
+                    Voltar para o reconhecimento facial
+                  </Button>
+                ) : (
+                  <Button type="button" variant="ghost" className="w-full" onClick={() => { setFaceUnavailable(null); setFaceTry((t) => t + 1); setStep("face"); }}>
+                    <ScanFace className="h-4 w-4" />
+                    Tentar a câmera de novo
+                  </Button>
+                )}
               </form>
             )}
 
             {step === "cpf" && (
-              // Etapa de confirmação: futuramente pode ser trocada pelo reconhecimento facial.
               <form onSubmit={handleCpf} className="space-y-6">
                 <StepHeader icon={KeyRound} title="Confirmação" subtitle={`Matrícula ${code}: digite os 3 primeiros dígitos do seu CPF`} />
                 <Input
@@ -404,7 +496,7 @@ const ClockIn = () => {
                   autoFocus
                 />
                 <div className="flex gap-2">
-                  <Button type="button" variant="ghost" className="flex-1" onClick={resetEmployee} disabled={busy}>
+                  <Button type="button" variant="ghost" className="flex-1" onClick={() => { setCpf3(""); setStep("matricula"); }} disabled={busy}>
                     Voltar
                   </Button>
                   <Button type="submit" variant="clock" className="flex-1" disabled={busy || cpf3.length !== 3}>
@@ -415,44 +507,12 @@ const ClockIn = () => {
               </form>
             )}
 
-            {step === "face" && (
-              <div className="space-y-4">
-                <div className="text-center">
-                  <h2 className="text-xl font-semibold text-foreground">Verificação facial</h2>
-                  <p className="text-muted-foreground">Matrícula {code}: olhe para a câmera</p>
-                </div>
-                {faceFailed ? (
-                  <div className="text-center space-y-3 py-4">
-                    <ScanFace className="h-12 w-12 text-destructive mx-auto" />
-                    <p className="font-medium text-foreground">{faceFailed}</p>
-                    <p className="text-sm text-muted-foreground">Tentativa {faceTry} de {MAX_FACE_TRIES}. Fique de frente, sem boné ou óculos escuros, com boa luz.</p>
-                  </div>
-                ) : busy ? (
-                  <div className="flex flex-col items-center gap-2 py-10 text-muted-foreground">
-                    <Loader2 className="h-8 w-8 animate-spin" />
-                    <span>Conferindo o rosto...</span>
-                  </div>
-                ) : (
-                  <FaceCapture key={faceTry} onDone={handleFace} onError={(m) => setFaceFailed(m)} />
-                )}
-                <div className="flex gap-2">
-                  <Button type="button" variant="ghost" className="flex-1" onClick={resetEmployee} disabled={busy}>
-                    Cancelar
-                  </Button>
-                  {faceFailed && (
-                    <Button type="button" variant="clock" className="flex-1" onClick={() => { setFaceFailed(null); setFaceTry((t) => t + 1); }}>
-                      <ScanFace className="h-5 w-5" />
-                      Tentar de novo
-                    </Button>
-                  )}
-                </div>
-              </div>
-            )}
-
             {step === "ponto" && (
               <div className="space-y-6">
                 <div className="text-center">
-                  <p className="text-sm text-muted-foreground">Funcionário identificado</p>
+                  <p className="text-sm text-muted-foreground">
+                    {auth?.kind === "face" ? "Identificado pelo rosto" : "Funcionário identificado"}
+                  </p>
                   <h2 className="text-xl font-semibold text-foreground">{employeeName}</h2>
                 </div>
 
@@ -487,7 +547,7 @@ const ClockIn = () => {
                 </div>
 
                 <Button variant="ghost" className="w-full" onClick={resetEmployee} disabled={busy}>
-                  Cancelar
+                  {auth?.kind === "face" ? "Não sou eu / Cancelar" : "Cancelar"}
                 </Button>
               </div>
             )}
