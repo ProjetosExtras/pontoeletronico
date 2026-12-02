@@ -28,6 +28,7 @@ import {
 import { Loader2, Trash2, Pencil, Link2, Unlink, Search } from "lucide-react";
 import { toast } from "sonner";
 import { WorkShiftDialog } from "@/components/dashboard/WorkShiftDialog";
+import { getFlexConfig, isWeekdayKey } from "@/utils/flexibleCompensation";
 import DashboardLayout from "@/components/dashboard/DashboardLayout";
 
 type WorkShift = {
@@ -177,10 +178,14 @@ export default function WorkShifts() {
       return details;
     }
     const s = shift.schedule_json as Record<string, { start?: string; end?: string }> | undefined;
-    if (s && Object.keys(s).length > 0) {
-      const dayLabels = Object.keys(s).map(d => DAY_LABELS[d] || d).join(', ');
-      return `Semanal · ${dayLabels}`;
+    const dayKeys = s ? Object.keys(s).filter(isWeekdayKey) : [];
+    const flex = getFlexConfig(s);
+    const flexSuffix = flex ? ` · Compensado flexível (${flex.period})` : '';
+    if (dayKeys.length > 0) {
+      const dayLabels = dayKeys.map(d => DAY_LABELS[d] || d).join(', ');
+      return `Semanal · ${dayLabels}${flexSuffix}`;
     }
+    if (flex) return `Semanal${flexSuffix}`;
     return "Semanal (Dias Fixos)";
   };
 
