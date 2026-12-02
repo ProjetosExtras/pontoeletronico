@@ -1,93 +1,229 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import Logo from "@/components/Logo";
-import { Clock, LogIn, LogOut, Coffee, ArrowLeft, CheckCircle, User } from "lucide-react";
+import { Clock, LogIn, LogOut, Coffee, ArrowLeft, CheckCircle, User, Building2, KeyRound, Loader2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
+import { supabase } from "@/lib/supabase";
 
 type PunchType = "entrada" | "intervalo" | "retorno" | "saida";
+type Step = "empresa" | "matricula" | "cpf" | "ponto" | "sucesso";
 
-interface PunchRecord {
-  type: PunchType;
-  time: string;
+interface Company {
+  id: string;
+  name: string;
+  /** Dia (yyyy-MM-dd, horário local) em que o CNPJ foi informado. */
   date: string;
 }
 
+interface Punch {
+  type: PunchType;
+  timestamp: string;
+}
+
+const COMPANY_KEY = "ponto.empresa";
+const RESET_AFTER_MS = 4000;
+
+const TYPE_LABELS: Record<PunchType, string> = {
+  entrada: "Entrada",
+  intervalo: "Saída para Intervalo",
+  retorno: "Retorno do Intervalo",
+  saida: "Saída",
+};
+
+const SHORT_LABELS: Record<PunchType, string> = {
+  entrada: "Entrada",
+  intervalo: "Intervalo",
+  retorno: "Retorno",
+  saida: "Saída",
+};
+
+const todayKey = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+/** Empresa informada hoje neste aparelho (o CNPJ é pedido só uma vez por dia). */
+const loadCompany = (): Company | null => {
+  try {
+    const raw = localStorage.getItem(COMPANY_KEY);
+    if (!raw) return null;
+    const c = JSON.parse(raw) as Company;
+    return c?.id && c.date === todayKey() ? c : null;
+  } catch {
+    return null;
+  }
+};
+
+const maskCnpj = (v: string) => {
+  const d = v.replace(/\D/g, "").slice(0, 14);
+  return d
+    .replace(/^(\d{2})(\d)/, "$1.$2")
+    .replace(/^(\d{2})\.(\d{3})(\d)/, "$1.$2.$3")
+    .replace(/\.(\d{3})(\d)/, ".$1/$2")
+    .replace(/(\d{4})(\d)/, "$1-$2");
+};
+
+const hhmm = (iso: string) => new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+
+/** Próxima marcação esperada pela sequência do dia. */
+const suggestedType = (punches: Punch[]): PunchType => {
+  const order: PunchType[] = ["entrada", "intervalo", "retorno", "saida"];
+  return order[punches.length % 4];
+};
+
+const rpcError = (error: { code?: string; message?: string } | null) => {
+  if (!error) return "";
+  if (error.code === "PGRST202" || /Could not find the function/i.test(error.message || "")) {
+    return "A tela de ponto ainda não foi instalada no banco (create_clockin_kiosk_functions.sql).";
+  }
+  return error.message || "Erro inesperado.";
+};
+
 const ClockIn = () => {
   const [currentTime, setCurrentTime] = useState(new Date());
-  const [employeeId, setEmployeeId] = useState("");
-  const [isIdentified, setIsIdentified] = useState(false);
+  const [company, setCompany] = useState<Company | null>(() => loadCompany());
+  const [step, setStep] = useState<Step>(() => (loadCompany() ? "matricula" : "empresa"));
+  const [cnpj, setCnpj] = useState("");
+  const [code, setCode] = useState("");
+  const [cpf3, setCpf3] = useState("");
   const [employeeName, setEmployeeName] = useState("");
-  const [todayPunches, setTodayPunches] = useState<PunchRecord[]>([]);
-  const [lastPunch, setLastPunch] = useState<PunchRecord | null>(null);
+  const [todayPunches, setTodayPunches] = useState<Punch[]>([]);
+  const [lastPunch, setLastPunch] = useState<Punch | null>(null);
+  const [busy, setBusy] = useState(false);
+  const resetTimer = useRef<ReturnType<typeof setTimeout>>();
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(new Date());
-    }, 1000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => {
+      clearInterval(timer);
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+    };
   }, []);
 
-  const formatTime = (date: Date) => {
-    return date.toLocaleTimeString("pt-BR", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+  // Virou o dia: pede o CNPJ de novo (só fora do meio de uma marcação)
+  const dayChanged = !!company && company.date !== todayKey();
+  useEffect(() => {
+    if (dayChanged && (step === "matricula" || step === "empresa")) {
+      localStorage.removeItem(COMPANY_KEY);
+      setCompany(null);
+      setCnpj("");
+      setStep("empresa");
+    }
+  }, [dayChanged, step]);
+
+  const formatTime = (date: Date) =>
+    date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+  const formatDate = (date: Date) =>
+    date.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long", year: "numeric" });
+
+  /** Volta para a matrícula, mantendo a empresa do dia. */
+  const resetEmployee = () => {
+    if (resetTimer.current) clearTimeout(resetTimer.current);
+    setCode("");
+    setCpf3("");
+    setEmployeeName("");
+    setTodayPunches([]);
+    setLastPunch(null);
+    setStep(company ? "matricula" : "empresa");
   };
 
-  const formatDate = (date: Date) => {
-    return date.toLocaleDateString("pt-BR", {
-      weekday: "long",
-      day: "2-digit",
-      month: "long",
-      year: "numeric",
-    });
+  const changeCompany = () => {
+    localStorage.removeItem(COMPANY_KEY);
+    setCompany(null);
+    setCnpj("");
+    resetEmployee();
+    setStep("empresa");
   };
 
-  const handleIdentify = (e: React.FormEvent) => {
+  const handleCompany = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (employeeId.trim()) {
-      // Simulating employee lookup
-      setEmployeeName("João da Silva");
-      setIsIdentified(true);
-      // Simulate existing punches for today
-      setTodayPunches([
-        { type: "entrada", time: "08:02", date: "06/01/2025" },
-      ]);
+    const digits = cnpj.replace(/\D/g, "");
+    if (digits.length !== 14) {
+      toast.error("CNPJ deve ter 14 dígitos.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const { data, error } = await supabase.rpc("kiosk_find_company", { p_cnpj: digits });
+      if (error) throw new Error(rpcError(error));
+      const row = (data as { company_id: string; company_name: string }[] | null)?.[0];
+      if (!row) {
+        toast.error("Empresa não encontrada para este CNPJ.");
+        return;
+      }
+      const c: Company = { id: row.company_id, name: row.company_name, date: todayKey() };
+      localStorage.setItem(COMPANY_KEY, JSON.stringify(c));
+      setCompany(c);
+      setStep("matricula");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handlePunch = (type: PunchType) => {
-    const punch: PunchRecord = {
-      type,
-      time: formatTime(currentTime).slice(0, 5),
-      date: currentTime.toLocaleDateString("pt-BR"),
-    };
-    
-    setTodayPunches([...todayPunches, punch]);
-    setLastPunch(punch);
-    
-    const typeLabels: Record<PunchType, string> = {
-      entrada: "Entrada",
-      intervalo: "Saída para Intervalo",
-      retorno: "Retorno do Intervalo",
-      saida: "Saída",
-    };
-    
-    toast.success(`${typeLabels[type]} registrada às ${punch.time}`, {
-      description: "Registro salvo com sucesso!",
-    });
+  const handleCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!code.trim()) return;
+    setCpf3("");
+    setStep("cpf");
+  };
 
-    // Reset after 3 seconds
-    setTimeout(() => {
-      setIsIdentified(false);
-      setEmployeeId("");
-      setEmployeeName("");
-      setTodayPunches([]);
-      setLastPunch(null);
-    }, 3000);
+  const handleCpf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!company || cpf3.length !== 3) return;
+    setBusy(true);
+    try {
+      const { data, error } = await supabase.rpc("kiosk_identify_employee", {
+        p_company_id: company.id,
+        p_code: code.trim(),
+        p_cpf3: cpf3,
+      });
+      if (error) throw new Error(rpcError(error));
+      const res = data as { ok: boolean; name?: string; punches?: Punch[] };
+      if (!res?.ok) {
+        toast.error("Matrícula ou CPF não conferem.", { description: "Após 5 tentativas erradas a matrícula fica bloqueada por 15 minutos." });
+        setCpf3("");
+        return;
+      }
+      setEmployeeName(res.name || "");
+      setTodayPunches(res.punches || []);
+      setStep("ponto");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePunch = async (type: PunchType) => {
+    if (!company) return;
+    setBusy(true);
+    try {
+      const { data, error } = await supabase.rpc("kiosk_register_punch", {
+        p_company_id: company.id,
+        p_code: code.trim(),
+        p_cpf3: cpf3,
+        p_type: type,
+        p_device: `Tela de Ponto Web - ${navigator.userAgent}`.slice(0, 200),
+      });
+      if (error) throw new Error(rpcError(error));
+      const res = data as { ok: boolean; timestamp?: string; message?: string };
+      if (!res?.ok || !res.timestamp) throw new Error(res?.message || "Não foi possível registrar o ponto.");
+      const punch: Punch = { type, timestamp: res.timestamp };
+      setTodayPunches((p) => [...p, punch]);
+      setLastPunch(punch);
+      setStep("sucesso");
+      toast.success(`${TYPE_LABELS[type]} registrada às ${hhmm(res.timestamp)}`, { description: "Registro salvo com sucesso!" });
+      resetTimer.current = setTimeout(resetEmployee, RESET_AFTER_MS);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const punchButtons: { type: PunchType; icon: React.ElementType; label: string; color: string }[] = [
@@ -96,6 +232,18 @@ const ClockIn = () => {
     { type: "retorno", icon: Coffee, label: "Retorno", color: "bg-info hover:bg-info/90" },
     { type: "saida", icon: LogOut, label: "Saída", color: "bg-destructive hover:bg-destructive/90" },
   ];
+
+  const suggestion = suggestedType(todayPunches);
+
+  const StepHeader = ({ icon: Icon, title, subtitle }: { icon: React.ElementType; title: string; subtitle: string }) => (
+    <div className="text-center mb-6">
+      <div className="h-16 w-16 gradient-primary rounded-full flex items-center justify-center mx-auto mb-4">
+        <Icon className="h-8 w-8 text-primary-foreground" />
+      </div>
+      <h2 className="text-xl font-semibold text-foreground">{title}</h2>
+      <p className="text-muted-foreground">{subtitle}</p>
+    </div>
+  );
 
   return (
     <div className="min-h-screen gradient-hero flex flex-col">
@@ -117,105 +265,142 @@ const ClockIn = () => {
             <div className="text-6xl md:text-8xl font-bold text-foreground clock-display mb-2">
               {formatTime(currentTime)}
             </div>
-            <p className="text-lg text-muted-foreground capitalize">
-              {formatDate(currentTime)}
-            </p>
+            <p className="text-lg text-muted-foreground capitalize">{formatDate(currentTime)}</p>
           </div>
+
+          {/* Empresa identificada */}
+          {company && step !== "empresa" && (
+            <div className="flex items-center justify-center gap-2 mb-3 text-sm text-muted-foreground">
+              <Building2 className="h-4 w-4" />
+              <span className="font-medium text-foreground">{company.name}</span>
+              <button type="button" onClick={changeCompany} className="underline hover:text-foreground">
+                trocar
+              </button>
+            </div>
+          )}
 
           {/* Card */}
           <div className="glass-card p-6 md:p-8 animate-fade-in-up">
-            {!isIdentified ? (
-              /* Identification Form */
-              <form onSubmit={handleIdentify} className="space-y-6">
-                <div className="text-center mb-6">
-                  <div className="h-16 w-16 gradient-primary rounded-full flex items-center justify-center mx-auto mb-4">
-                    <User className="h-8 w-8 text-primary-foreground" />
-                  </div>
-                  <h2 className="text-xl font-semibold text-foreground">Identificação</h2>
-                  <p className="text-muted-foreground">Digite sua matrícula para registrar o ponto</p>
-                </div>
-
+            {step === "empresa" && (
+              <form onSubmit={handleCompany} className="space-y-6">
+                <StepHeader icon={Building2} title="Identificação da Empresa" subtitle="Digite o CNPJ da empresa. Só é pedido uma vez por dia neste aparelho." />
                 <Input
                   type="text"
-                  placeholder="Matrícula ou código"
-                  value={employeeId}
-                  onChange={(e) => setEmployeeId(e.target.value)}
+                  inputMode="numeric"
+                  placeholder="00.000.000/0000-00"
+                  value={cnpj}
+                  onChange={(e) => setCnpj(maskCnpj(e.target.value))}
                   className="text-center text-lg h-14 font-mono"
                   autoFocus
                 />
-
-                <Button type="submit" variant="clock" className="w-full" disabled={!employeeId.trim()}>
-                  <Clock className="h-5 w-5" />
-                  Identificar
+                <Button type="submit" variant="clock" className="w-full" disabled={busy || cnpj.replace(/\D/g, "").length !== 14}>
+                  {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Building2 className="h-5 w-5" />}
+                  Identificar empresa
                 </Button>
               </form>
-            ) : lastPunch ? (
-              /* Success State */
-              <div className="text-center py-8 animate-scale-in">
-                <div className="h-20 w-20 bg-success rounded-full flex items-center justify-center mx-auto mb-6">
-                  <CheckCircle className="h-10 w-10 text-success-foreground" />
+            )}
+
+            {step === "matricula" && (
+              <form onSubmit={handleCode} className="space-y-6">
+                <StepHeader icon={User} title="Identificação" subtitle="Digite sua matrícula para registrar o ponto" />
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Matrícula"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/\s/g, "").slice(0, 20))}
+                  className="text-center text-lg h-14 font-mono"
+                  autoFocus
+                />
+                <Button type="submit" variant="clock" className="w-full" disabled={!code.trim()}>
+                  <Clock className="h-5 w-5" />
+                  Continuar
+                </Button>
+              </form>
+            )}
+
+            {step === "cpf" && (
+              // Etapa de confirmação: futuramente pode ser trocada pelo reconhecimento facial.
+              <form onSubmit={handleCpf} className="space-y-6">
+                <StepHeader icon={KeyRound} title="Confirmação" subtitle={`Matrícula ${code}: digite os 3 primeiros dígitos do seu CPF`} />
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="•••"
+                  maxLength={3}
+                  value={cpf3}
+                  onChange={(e) => setCpf3(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                  className="text-center text-2xl h-14 font-mono tracking-[0.5em]"
+                  autoFocus
+                />
+                <div className="flex gap-2">
+                  <Button type="button" variant="ghost" className="flex-1" onClick={resetEmployee} disabled={busy}>
+                    Voltar
+                  </Button>
+                  <Button type="submit" variant="clock" className="flex-1" disabled={busy || cpf3.length !== 3}>
+                    {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <CheckCircle className="h-5 w-5" />}
+                    Confirmar
+                  </Button>
                 </div>
-                <h2 className="text-2xl font-bold text-foreground mb-2">Ponto Registrado!</h2>
-                <p className="text-lg text-muted-foreground">
-                  {lastPunch.type === "entrada" && "Entrada"}
-                  {lastPunch.type === "intervalo" && "Saída para Intervalo"}
-                  {lastPunch.type === "retorno" && "Retorno do Intervalo"}
-                  {lastPunch.type === "saida" && "Saída"}
-                  {" às "}
-                  <span className="font-semibold text-foreground">{lastPunch.time}</span>
-                </p>
-                <p className="text-muted-foreground mt-2">{employeeName}</p>
-              </div>
-            ) : (
-              /* Punch Options */
+              </form>
+            )}
+
+            {step === "ponto" && (
               <div className="space-y-6">
                 <div className="text-center">
                   <p className="text-sm text-muted-foreground">Funcionário identificado</p>
                   <h2 className="text-xl font-semibold text-foreground">{employeeName}</h2>
                 </div>
 
-                {/* Today's punches */}
-                {todayPunches.length > 0 && (
-                  <div className="bg-secondary/50 rounded-lg p-4">
-                    <p className="text-sm text-muted-foreground mb-2">Registros de hoje:</p>
+                <div className="bg-secondary/50 rounded-lg p-4">
+                  <p className="text-sm text-muted-foreground mb-2">Registros de hoje:</p>
+                  {todayPunches.length > 0 ? (
                     <div className="flex flex-wrap gap-2">
                       {todayPunches.map((punch, index) => (
                         <span key={index} className="px-3 py-1 bg-card rounded-full text-sm font-medium">
-                          {punch.type === "entrada" && "Entrada"}
-                          {punch.type === "intervalo" && "Intervalo"}
-                          {punch.type === "retorno" && "Retorno"}
-                          {punch.type === "saida" && "Saída"}
-                          : {punch.time}
+                          {SHORT_LABELS[punch.type] || punch.type}: {hhmm(punch.timestamp)}
                         </span>
                       ))}
                     </div>
-                  </div>
-                )}
+                  ) : (
+                    <p className="text-sm">Nenhum registro hoje.</p>
+                  )}
+                </div>
 
-                {/* Punch buttons */}
                 <div className="grid grid-cols-2 gap-3">
                   {punchButtons.map((btn) => (
                     <Button
                       key={btn.type}
                       onClick={() => handlePunch(btn.type)}
-                      className={`h-20 flex flex-col gap-1 ${btn.color} text-primary-foreground`}
+                      disabled={busy}
+                      className={`h-20 flex flex-col gap-1 ${btn.color} text-primary-foreground ${btn.type === suggestion ? "ring-4 ring-primary/60 ring-offset-2" : "opacity-80"}`}
                     >
                       <btn.icon className="h-6 w-6" />
                       <span className="text-sm font-semibold">{btn.label}</span>
+                      {btn.type === suggestion && <span className="text-[10px] uppercase tracking-wide">sugerido</span>}
                     </Button>
                   ))}
                 </div>
 
-                <Button
-                  variant="ghost"
-                  className="w-full"
-                  onClick={() => {
-                    setIsIdentified(false);
-                    setEmployeeId("");
-                  }}
-                >
+                <Button variant="ghost" className="w-full" onClick={resetEmployee} disabled={busy}>
                   Cancelar
                 </Button>
+              </div>
+            )}
+
+            {step === "sucesso" && lastPunch && (
+              <div className="text-center py-8 animate-scale-in">
+                <div className="h-20 w-20 bg-success rounded-full flex items-center justify-center mx-auto mb-6">
+                  <CheckCircle className="h-10 w-10 text-success-foreground" />
+                </div>
+                <h2 className="text-2xl font-bold text-foreground mb-2">Ponto Registrado!</h2>
+                <p className="text-lg text-muted-foreground">
+                  {TYPE_LABELS[lastPunch.type]}
+                  {" às "}
+                  <span className="font-semibold text-foreground">{hhmm(lastPunch.timestamp)}</span>
+                </p>
+                <p className="text-muted-foreground mt-2">{employeeName}</p>
               </div>
             )}
           </div>
