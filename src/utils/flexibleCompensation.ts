@@ -79,6 +79,8 @@ export interface FlexDayResult {
     alerts: string[];
     /** Dia previsto sem trabalho, tratado pela compensação (não é falta). */
     compensatedAbsence: boolean;
+    /** Dia previsto sem trabalho num período encerrado com saldo negativo que cobre o dia inteiro. */
+    uncompensatedAbsence: boolean;
     /** Trabalho em dia de folga da escala, tratado pela compensação (não é extra). */
     workedOnDayOff: boolean;
 }
@@ -188,6 +190,7 @@ export const computeFlexibleMonth = (
             excessMinutes: excess,
             alerts,
             compensatedAbsence: !d.excluded && d.expectedMinutes > 0 && d.workedMinutes === 0 && !d.hasAbono,
+            uncompensatedAbsence: false,
             workedOnDayOff: !d.excluded && d.expectedMinutes === 0 && d.workedMinutes > 0,
         });
     }
@@ -236,6 +239,18 @@ export const computeFlexibleMonth = (
         const extras = diff > 0 ? diff : 0;
         const faltas = diff < 0 && closed ? -diff : 0;
         const normais = Math.min(compensable, expected);
+
+        // Período fechado com saldo negativo: os dias ausentes cuja carga inteira
+        // ficou sem compensação passam a ser FALTA (do último para o primeiro).
+        let remainingDeficit = faltas;
+        for (let i = g.length - 1; i >= 0 && remainingDeficit > 0; i--) {
+            const r = dayResults.get(g[i].key)!;
+            if (r.compensatedAbsence && g[i].expectedMinutes <= remainingDeficit) {
+                r.compensatedAbsence = false;
+                r.uncompensatedAbsence = true;
+                remainingDeficit -= g[i].expectedMinutes;
+            }
+        }
 
         const label = config.period === 'mensal'
             ? `SALDO MENSAL`

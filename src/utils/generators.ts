@@ -1557,6 +1557,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                         render: (r) => {
                             const parts = [...baseObs];
                             if (r.compensatedAbsence) parts.push('AUSÊNCIA COMPENSÁVEL');
+                            if (r.uncompensatedAbsence) parts.push('FALTA (NÃO COMPENSADA)');
                             if (r.workedOnDayOff) parts.push('TRABALHO EM FOLGA (COMPENSAÇÃO)');
                             parts.push(...r.alerts);
                             return `
