@@ -1,4 +1,4 @@
-import { Calendar, Home, Inbox, Search, Settings, Users, FileText, Clock, LogOut, CalendarRange, CalendarCheck, BarChart3 } from "lucide-react"
+import { Calendar, Home, Inbox, Search, Settings, Users, FileText, Clock, LogOut, CalendarRange, CalendarCheck, CalendarDays, BarChart3 } from "lucide-react"
 import {
   Sidebar,
   SidebarContent,
@@ -36,6 +36,11 @@ const items = [
     title: "Escala Padrão",
     url: "/dashboard/escala-padrao",
     icon: CalendarCheck,
+  },
+  {
+    title: "Feriados",
+    url: "/dashboard/feriados",
+    icon: CalendarDays,
   },
   {
     title: "Registros de Ponto",

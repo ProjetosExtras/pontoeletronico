@@ -20,6 +20,7 @@ import {
     scheduleLabel as stdLabel,
     scheduleRowsHtml,
 } from './standardSchedule';
+import { holidayObs, loadHolidays } from './holidays';
 
 // Helper to pad strings
 const pad = (str: string | number, length: number, char: string = '0') => {
@@ -406,6 +407,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
         const stdMap = await loadStandardSchedules(profile.company_id);
+        const holidayMap = await loadHolidays(profile.company_id, startPeriod, endPeriod);
 
         // Initialize PDF
         // @ts-ignore
@@ -1147,7 +1149,9 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                 }
                 const shouldWork = expectedMinutes > 0;
 
-                const rowClass = (!shouldWork && !hasAnyEntry) ? 'weekend' : '';
+                const holiday = holidayMap.get(key);
+                const isHolidayOff = !!holiday?.day_off;
+                const rowClass = ((!shouldWork || isHolidayOff) && !hasAnyEntry) ? 'weekend' : '';
                 
                 const fmt = (e: TimeEntryRow | undefined) => {
                     if (!e) return '';
@@ -1447,7 +1451,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                     atrasoMinutes = 0;
                     normaisMinutes = 0;
                     extrasMinutes = 0;
-                } else if (shouldWork && isPast && !hasAnyEntry && !hasAbono) {
+                } else if (shouldWork && isPast && !hasAnyEntry && !hasAbono && !isHolidayOff) {
                     faltasMinutes = expectedMinutes;
                     atrasoMinutes = faltasMinutes;
                 } else if (shouldWork && hasAnyEntry) {
@@ -1560,6 +1564,17 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                     }
                 }
 
+                // Feriado cadastrado: aparece na folha; se dispensa o expediente, não é falta
+                if (holiday && !isPreAdmissionDay) {
+                    if (isHolidayOff && !hasAnyEntry) {
+                        timeCells = `<td colspan="4" style="text-align: center; font-weight: 600; letter-spacing: 2px;">FERIADO</td>`;
+                        for (const p of ['FALTA', 'FOLGA']) { const i = obsParts.indexOf(p); if (i >= 0) obsParts.splice(i, 1); }
+                    }
+                    const dup = obsParts.indexOf('FERIADO');
+                    if (dup >= 0) obsParts.splice(dup, 1);
+                    obsParts.unshift(holidayObs(holiday));
+                }
+
                 const normais = normaisMinutes > 0 ? formatMinutes(normaisMinutes) : '';
                 const faltas = faltasMinutes > 0 ? formatMinutes(faltasMinutes) : '';
                 const extras = extrasMinutes > 0 ? formatMinutes(extrasMinutes) : '';
@@ -1583,10 +1598,14 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                         expectedMinutes,
                         workedMinutes: isPreAdmissionDay ? 0 : effectiveWorkedMinutes,
                         intervalMinutes: effectiveIntervalMinutes,
-                        hasAbono,
+                        hasAbono: hasAbono || isHolidayOff,
                         firstIn,
                         lastOut,
                         excluded: isPreAdmissionDay,
+                        expectedStart: shouldWork ? expectedStartDate : undefined,
+                        expectedEnd: shouldWork ? new Date(expectedStartDate.getTime() + (expectedMinutes + stipulatedInterval) * 60000) : undefined,
+                        expectedIntervalMinutes: stipulatedInterval,
+                        toleranceMinutes: stdSchedule ? stdSchedule.tolerance_minutes : 5,
                     });
                     const baseObs = obsParts.filter(p => !p.startsWith('ATRASO') && p !== 'FALTA');
                     flexRows.push({
@@ -1655,7 +1674,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
             }
 
             const flexLegend = flexConfig
-                ? `<br>Jornada compensada flexível: faltas e extras apurados pelo saldo ${flexConfig.period === 'mensal' ? 'mensal' : 'semanal'} e lançados no último dia trabalhado do período, sem compensação entre períodos. Limites legais: ${formatMinutes(flexConfig.dailyLimitMinutes)}/dia, ${formatMinutes(flexConfig.weeklyLimitMinutes)}/semana.${flexConfig.agreementReference ? ` Acordo: ${flexConfig.agreementReference}.` : ''}`
+                ? `<br>Jornada compensada flexível: faltas e extras apurados pelo saldo ${flexConfig.period === 'mensal' ? 'mensal' : 'semanal'} e lançados nos dias em que ocorreram, sem compensação entre períodos. Variações de até ${stdSchedule ? stdSchedule.tolerance_minutes : 5} min por marcação (máx. ${(stdSchedule ? stdSchedule.tolerance_minutes : 5) * 2} min/dia) não contam. Limites legais: ${formatMinutes(flexConfig.dailyLimitMinutes)}/dia, ${formatMinutes(flexConfig.weeklyLimitMinutes)}/semana.${flexConfig.agreementReference ? ` Acordo: ${flexConfig.agreementReference}.` : ''}`
                 : '';
 
             html += `
@@ -1798,6 +1817,7 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
         };
 
         const stdMapExtras = await loadStandardSchedules(profile.company_id);
+        const holidayMapExtras = await loadHolidays(profile.company_id, startPeriod, endPeriod);
         for (const emp of employeesList) {
              const empEntries = entriesByEmployee.get(emp.id) || [];
              let totalExtras = 0;
@@ -2334,10 +2354,14 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
                         expectedMinutes,
                         workedMinutes: isPreAdmissionDay ? 0 : effectiveWorkedMinutes,
                         intervalMinutes,
-                        hasAbono,
+                        hasAbono: hasAbono || !!holidayMapExtras.get(key)?.day_off,
                         firstIn,
                         lastOut,
                         excluded: isPreAdmissionDay,
+                        expectedStart: shouldWork ? expectedStartDate : undefined,
+                        expectedEnd: shouldWork ? expectedEndDate : undefined,
+                        expectedIntervalMinutes: stipulatedInterval,
+                        toleranceMinutes: tolLimit,
                     });
                 }
 
@@ -2518,6 +2542,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
     const rows: { date: string; atraso: string }[] = [];
     // Escala padrão tem prioridade sobre qualquer outra configuração
     const stdAtrasos = (await loadStandardSchedules(profile.company_id)).get(employeeId) ?? null;
+    const holidayMapAtrasos = await loadHolidays(profile.company_id, startPeriod, endPeriod);
     if (stdAtrasos) {
         assertValidForTimesheet(stdAtrasos, emp.name);
         isNightShift = hasNightWork(stdAtrasos);
@@ -2538,6 +2563,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
         const key = format(day, 'yyyy-MM-dd');
         const dayEntries = entriesByDay.get(key) || [];
         const hasAbono = dayEntries.some(e => e.type === 'abono');
+        const isHolidayOff = !!holidayMapAtrasos.get(key)?.day_off;
         let normalEntries = dayEntries.filter(e => e.type !== 'abono');
         const hasAnyEntry = dayEntries.length > 0;
         const isPast = day.getTime() < todayStart.getTime();
@@ -2700,7 +2726,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
         }
 
         let atrasoMinutes = 0;
-        if (shouldWork && isPast && !hasAnyEntry && !hasAbono) {
+        if (shouldWork && isPast && !hasAnyEntry && !hasAbono && !isHolidayOff) {
             atrasoMinutes = expectedMinutes;
         } else if (shouldWork && hasAnyEntry) {
             const tolLimit = stdAtrasos ? stdAtrasos.tolerance_minutes : 5;
@@ -2783,13 +2809,18 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
                 breakMins = Math.max(0, Math.round((b2.getTime() - b1.getTime()) / 60000));
                 worked = Math.max(0, worked - breakMins);
             }
+            const flexExpected = stdAtrasos ? (stdPlan?.expectedMinutes ?? 0) : expectedMinutesFromDayCfg(customSchedule?.[String(dow)]);
             flexInputsAtrasos.push({
+                expectedStart: flexExpected > 0 ? expectedStartDate : undefined,
+                expectedEnd: flexExpected > 0 ? new Date(expectedStartDate.getTime() + (flexExpected + stipulatedInterval) * 60000) : undefined,
+                expectedIntervalMinutes: stipulatedInterval,
+                toleranceMinutes: stdAtrasos ? stdAtrasos.tolerance_minutes : 5,
                 key,
                 date: day,
-                expectedMinutes: stdAtrasos ? (stdPlan?.expectedMinutes ?? 0) : expectedMinutesFromDayCfg(customSchedule?.[String(dow)]),
+                expectedMinutes: flexExpected,
                 workedMinutes: worked,
                 intervalMinutes: breakMins,
-                hasAbono,
+                hasAbono: hasAbono || isHolidayOff,
                 firstIn,
                 lastOut,
                 excluded: !!admissionDateAtrasos && day.getTime() < admissionDateAtrasos.getTime() && !hasAnyEntry,

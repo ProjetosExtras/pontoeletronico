@@ -75,6 +75,15 @@ export interface FlexDayInput {
     lastOut?: Date;
     /** Dia anterior à admissão/primeira batida: não entra na apuração. */
     excluded: boolean;
+    /** Horário previsto (para a tolerância por marcação). */
+    expectedStart?: Date;
+    expectedEnd?: Date;
+    expectedIntervalMinutes?: number;
+    /**
+     * Tolerância por marcação (CLT art. 58, §1º: 5 min por marcação, 10 min no dia).
+     * Dentro dela o dia conta como a carga prevista: não gera falta nem extra.
+     */
+    toleranceMinutes?: number;
 }
 
 export interface FlexDayResult {
@@ -122,6 +131,18 @@ export interface FlexResult {
 
 const minutesBetween = (a: Date, b: Date) => Math.round((b.getTime() - a.getTime()) / 60000);
 
+/** Horas do dia que entram no saldo, já com a tolerância de marcação. */
+const creditedMinutes = (d: FlexDayInput) => {
+    const tol = d.toleranceMinutes ?? 0;
+    if (tol <= 0 || d.expectedMinutes <= 0 || d.workedMinutes <= 0 || d.hasAbono) return d.workedMinutes;
+    const diff = d.workedMinutes - d.expectedMinutes;
+    if (diff === 0 || Math.abs(diff) > tol * 2) return d.workedMinutes;
+    if (d.expectedStart && d.firstIn && Math.abs(minutesBetween(d.expectedStart, d.firstIn)) > tol) return d.workedMinutes;
+    if (d.expectedEnd && d.lastOut && Math.abs(minutesBetween(d.expectedEnd, d.lastOut)) > tol) return d.workedMinutes;
+    if (d.expectedIntervalMinutes && d.intervalMinutes > 0 && Math.abs(d.intervalMinutes - d.expectedIntervalMinutes) > tol) return d.workedMinutes;
+    return d.expectedMinutes;
+};
+
 const fmtHM = (mins: number) => {
     const h = Math.floor(mins / 60);
     const m = mins % 60;
@@ -156,7 +177,7 @@ export const computeFlexibleMonth = (
         let excess = 0;
 
         if (!d.excluded) {
-            compensable = d.workedMinutes;
+            compensable = creditedMinutes(d);
             if (d.hasAbono && d.workedMinutes === 0) {
                 // Abono cobre a carga prevista do dia.
                 compensable = d.expectedMinutes;
@@ -263,9 +284,21 @@ export const computeFlexibleMonth = (
         const faltas = diff < 0 && closed ? -diff : 0;
         const normais = Math.min(compensable, expected);
 
-        // Período fechado com saldo negativo: os dias ausentes cuja carga inteira
-        // ficou sem compensação passam a ser FALTA (do último para o primeiro).
         let remainingDeficit = faltas;
+        // 1) Dia trabalhado abaixo da carga: a falta fica no próprio dia.
+        for (const d of g) {
+            if (remainingDeficit <= 0) break;
+            if (d.excluded || d.workedMinutes <= 0 || d.expectedMinutes <= 0) continue;
+            const r = dayResults.get(d.key)!;
+            const short = d.expectedMinutes - r.compensableMinutes;
+            if (short > 0) {
+                const part = Math.min(short, remainingDeficit);
+                r.faltasMinutes += part;
+                remainingDeficit -= part;
+            }
+        }
+        // 2) Dias ausentes cuja carga inteira ficou sem compensação viram FALTA
+        //    (do último para o primeiro).
         for (let i = g.length - 1; i >= 0 && remainingDeficit > 0; i--) {
             const r = dayResults.get(g[i].key)!;
             if (r.compensatedAbsence && g[i].expectedMinutes <= remainingDeficit) {
@@ -287,13 +320,29 @@ export const computeFlexibleMonth = (
             }
         }
 
-        // Lança nos dias (sem linha de saldo no espelho): o resto da falta e o
-        // saldo positivo vão para o último dia com batida do período (ou o último dia previsto).
+        // Saldo positivo: lançado nos dias em que se trabalhou a mais (primeiro os
+        // dias de escala, depois o trabalho em folga).
+        let remainingExtras = extras;
+        for (const scheduled of [true, false]) {
+            for (const d of g) {
+                if (remainingExtras <= 0) break;
+                if (d.excluded || d.workedMinutes <= 0 || (d.expectedMinutes > 0) !== scheduled) continue;
+                const r = dayResults.get(d.key)!;
+                const surplus = r.compensableMinutes - d.expectedMinutes;
+                if (surplus > 0) {
+                    const part = Math.min(surplus, remainingExtras);
+                    r.extrasMinutes += part;
+                    remainingExtras -= part;
+                }
+            }
+        }
+
+        // O que sobrar vai para o último dia com batida do período (ou o último dia previsto).
         const lastWorked = [...g].reverse().find((d) => !d.excluded && d.workedMinutes > 0);
         const lastExpected = [...g].reverse().find((d) => !d.excluded && d.expectedMinutes > 0);
         const target = lastWorked || lastExpected || last;
         if (remainingDeficit > 0) dayResults.get(target.key)!.faltasMinutes += remainingDeficit;
-        if (extras > 0) dayResults.get(target.key)!.extrasMinutes += extras;
+        if (remainingExtras > 0) dayResults.get(target.key)!.extrasMinutes += remainingExtras;
 
         const label = config.period === 'mensal'
             ? `SALDO MENSAL`
