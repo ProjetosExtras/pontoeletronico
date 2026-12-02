@@ -28,6 +28,7 @@ import TimeClock from "./pages/dashboard/TimeClock";
 import Reports from "./pages/dashboard/Reports";
 import Settings from "./pages/dashboard/Settings";
 import WorkShifts from "./pages/dashboard/WorkShifts";
+import StandardSchedules from "./pages/dashboard/StandardSchedules";
 import WorkJourneyCharts from "./pages/dashboard/WorkJourneyCharts";
 
 const App = () => (
@@ -50,6 +51,7 @@ const App = () => (
           <Route path="/dashboard/pontos" element={<TimeClock />} />
           <Route path="/dashboard/relatorios" element={<Reports />} />
           <Route path="/dashboard/escalas" element={<WorkShifts />} />
+          <Route path="/dashboard/escala-padrao" element={<StandardSchedules />} />
           <Route path="/dashboard/configuracoes" element={<Settings />} />
           <Route path="/dashboard/jornadas" element={<WorkJourneyCharts />} />
 

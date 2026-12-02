@@ -11,6 +11,15 @@ import {
     type FlexDayInput,
     type FlexDayResult,
 } from './flexibleCompensation';
+import {
+    assertValidForTimesheet,
+    hasNightWork,
+    loadStandardSchedules,
+    longestSpan,
+    planForDay,
+    scheduleLabel as stdLabel,
+    scheduleRowsHtml,
+} from './standardSchedule';
 
 // Helper to pad strings
 const pad = (str: string | number, length: number, char: string = '0') => {
@@ -396,6 +405,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
         const daysInMonth = eachDayOfInterval({ start: startPeriod, end: endPeriod });
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
+        const stdMap = await loadStandardSchedules(profile.company_id);
 
         // Initialize PDF
         // @ts-ignore
@@ -570,8 +580,23 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                 is3hAlternating = true;
             }
 
-            // Jornada compensada flexível (só para escala semanal cadastrada)
-            const flexConfig = isCustomWeekly ? getFlexConfig(customSchedule) : null;
+            // ESCALA PADRÃO: tem prioridade sobre tudo (regras por código, escala
+            // cadastrada e opção escolhida na tela). É validada antes de gerar.
+            const stdSchedule = empObj.id ? stdMap.get(empObj.id) ?? null : null;
+            if (stdSchedule) {
+                assertValidForTimesheet(stdSchedule, empName);
+                isNightShift = hasNightWork(stdSchedule);
+                is12x36 = isNightShift || (stdSchedule.kind === 'ciclo' && longestSpan(stdSchedule) >= 600);
+                is3hMorning = false; isStandard0918 = false; isSegQuiSab716Sex711 = false;
+                isSegSex716Sab812 = false; isSegSex08_18Sab812 = false; is4hMorning = false;
+                isSegSex08_11 = false; isSegSex08_12 = false; isSegDom0630_1550 = false;
+                isCustomWeekly = false; is3hAlternating = false; customSchedule = null;
+            }
+
+            // Jornada compensada flexível (escala semanal cadastrada ou escala padrão)
+            const flexConfig = stdSchedule
+                ? getFlexConfig({ flex: stdSchedule.flex })
+                : (isCustomWeekly ? getFlexConfig(customSchedule) : null);
             const flexInputs: FlexDayInput[] = [];
             const flexRows: { key: string; render: (r: FlexDayResult) => string }[] = [];
 
@@ -685,7 +710,10 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
             } else {
                 scheduleLabel = 'NORMAL';
             }
-            
+            if (stdSchedule) {
+                scheduleLabel = stdLabel(stdSchedule) + (flexConfig ? ` - ${flexScheduleLabel(flexConfig)}` : '');
+            }
+
             let scheduleRows = '';
             if (is12x36) {
                  scheduleRows = isNightShift 
@@ -830,6 +858,7 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                     ] : []),
                 ].join('');
             }
+            if (stdSchedule) scheduleRows = scheduleRowsHtml(stdSchedule);
 
             // Build HTML for this employee
             const container = document.createElement('div');
@@ -1111,6 +1140,12 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                         expectedMinutes = 480;
                     }
                 }
+                // Escala padrão: horário previsto vem só dela
+                const stdPlan = stdSchedule ? planForDay(stdSchedule, day) : null;
+                if (stdSchedule) {
+                    expectedMinutes = stdPlan?.expectedMinutes ?? 0;
+                    if (stdPlan) expectedStart = stdPlan.start;
+                }
                 const shouldWork = expectedMinutes > 0;
 
                 const rowClass = (!shouldWork && !hasAnyEntry) ? 'weekend' : '';
@@ -1380,6 +1415,8 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                     stipulatedInterval = expectedMinutes > 360 ? 60 : (expectedMinutes > 240 ? 15 : 0);
                 }
 
+                if (stdSchedule) stipulatedInterval = stdPlan?.breakMinutes ?? 0;
+
                 let intervalPreAssinalado = false;
                 let effectiveWorkedMinutes = workedMinutes;
                 let effectiveIntervalMinutes = intervalMinutes;
@@ -1415,8 +1452,9 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                     faltasMinutes = expectedMinutes;
                     atrasoMinutes = faltasMinutes;
                 } else if (shouldWork && hasAnyEntry) {
-                    const tolBatida = (mins: number) => (mins <= 5 ? 0 : mins);
-                    const minDaily = 10;
+                    const tolLimit = stdSchedule ? stdSchedule.tolerance_minutes : 5;
+                    const tolBatida = (mins: number) => (mins <= tolLimit ? 0 : mins);
+                    const minDaily = tolLimit * 2;
                     const expectedEndDate = new Date(expectedStartDate.getTime() + (expectedMinutes + stipulatedInterval) * 60000);
                     const actualStartDate = entrada1 ? new Date(entrada1.timestamp) : undefined;
                     const endEntry = saida2 || saida1;
@@ -1779,6 +1817,7 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
             return Math.round(minutes * (60 / 52.5));
         };
 
+        const stdMapExtras = await loadStandardSchedules(profile.company_id);
         for (const emp of employeesList) {
              const empEntries = entriesByEmployee.get(emp.id) || [];
              let totalExtras = 0;
@@ -1897,7 +1936,20 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
              let is3hAlternating = empData.shift_type === '3h_alternado';
              if (empCode === '32') { is12x36 = false; is3hAlternating = true; }
 
-             const flexConfigExtras = isCustomWeekly ? getFlexConfig(customSchedule) : null;
+             // Escala padrão tem prioridade sobre qualquer outra configuração
+             const stdExtras = stdMapExtras.get(emp.id) ?? null;
+             if (stdExtras) {
+                 assertValidForTimesheet(stdExtras, emp.name);
+                 isNightShift = hasNightWork(stdExtras);
+                 is12x36 = isNightShift || (stdExtras.kind === 'ciclo' && longestSpan(stdExtras) >= 600);
+                 is3hMorning = false; isStandard0918 = false; isSegQuiSab716Sex711 = false;
+                 isSegSex716Sab812 = false; isSegSex08_18Sab812 = false; is4hMorning = false;
+                 isSegSex08_11 = false; isSegSex08_12 = false; isSegDom0630_1550 = false;
+                 isCustomWeekly = false; is3hAlternating = false; customSchedule = null;
+             }
+             const flexConfigExtras = stdExtras
+                 ? getFlexConfig({ flex: stdExtras.flex })
+                 : (isCustomWeekly ? getFlexConfig(customSchedule) : null);
              const flexInputsExtras: FlexDayInput[] = [];
 
              const hasSaturdayWork = workedDayKeys.some((key) => {
@@ -2090,6 +2142,11 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
                 } else if (isSegDom0630_1550) {
                     expectedStart = '06:30';
                 }
+                const stdPlan = stdExtras ? planForDay(stdExtras, day) : null;
+                if (stdExtras) {
+                    expectedMinutes = stdPlan?.expectedMinutes ?? 0;
+                    if (stdPlan) expectedStart = stdPlan.start;
+                }
                 const shouldWork = expectedMinutes > 0;
 
                  // --- Entries Processing (Lookahead + Sorting + Deduplication) ---
@@ -2204,8 +2261,9 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
                      workedMinutes += calcPair(entrada1, saida2);
                  }
 
-                const tolBatida = (mins: number) => (mins <= 5 ? 0 : mins);
-                const minDaily = 10;
+                const tolLimit = stdExtras ? stdExtras.tolerance_minutes : 5;
+                const tolBatida = (mins: number) => (mins <= tolLimit ? 0 : mins);
+                const minDaily = tolLimit * 2;
 
                 let intervalMinutes = 0;
                 if (saida1 && entrada2) {
@@ -2230,6 +2288,7 @@ export const generateRelatorioExtrasPDF = async (employeeId: string, monthStr: s
                 } else {
                     stipulatedInterval = expectedMinutes > 360 ? 60 : (expectedMinutes > 240 ? 15 : 0);
                 }
+                if (stdExtras) stipulatedInterval = stdPlan?.breakMinutes ?? 0;
 
                 let effectiveWorkedMinutes = workedMinutes;
                 if (
@@ -2477,7 +2536,20 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
         if (['30', '12', '29', '32'].includes(empCode)) anchorDay = addDays(anchorDay, 1);
     }
     const rows: { date: string; atraso: string }[] = [];
-    const flexConfigAtrasos = isCustomWeekly ? getFlexConfig(customSchedule) : null;
+    // Escala padrão tem prioridade sobre qualquer outra configuração
+    const stdAtrasos = (await loadStandardSchedules(profile.company_id)).get(employeeId) ?? null;
+    if (stdAtrasos) {
+        assertValidForTimesheet(stdAtrasos, emp.name);
+        isNightShift = hasNightWork(stdAtrasos);
+        is12x36 = isNightShift || (stdAtrasos.kind === 'ciclo' && longestSpan(stdAtrasos) >= 600);
+        is3hMorning = false; isStandard0918 = false; isSegQuiSab716Sex711 = false;
+        isSegSex716Sab812 = false; isSegSex08_18Sab812 = false; is4hMorning = false;
+        isSegSex08_11 = false; isSegSex08_12 = false; isSegDom0630_1550 = false;
+        isCustomWeekly = false; customSchedule = null;
+    }
+    const flexConfigAtrasos = stdAtrasos
+        ? getFlexConfig({ flex: stdAtrasos.flex })
+        : (isCustomWeekly ? getFlexConfig(customSchedule) : null);
     const flexInputsAtrasos: FlexDayInput[] = [];
     const admissionDateAtrasos = emp.admission_date
         ? new Date(`${String(emp.admission_date).split('T')[0]}T00:00:00`)
@@ -2554,6 +2626,8 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
                 expectedMinutes = 480;
             }
         }
+        const stdPlan = stdAtrasos ? planForDay(stdAtrasos, day) : null;
+        if (stdAtrasos) expectedMinutes = stdPlan?.expectedMinutes ?? 0;
         const shouldWork = expectedMinutes > 0;
         let stipulatedInterval = 0;
         if (isCustomWeekly && customSchedule) {
@@ -2570,6 +2644,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
         } else {
             stipulatedInterval = expectedMinutes > 360 ? 60 : (expectedMinutes > 240 ? 15 : 0);
         }
+        if (stdAtrasos) stipulatedInterval = stdPlan?.breakMinutes ?? 0;
 
         const uniqueById = new Map<string, TimeEntryRow>();
         normalEntries.forEach(e => uniqueById.set(e.id, e));
@@ -2628,6 +2703,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
         } else if (isSegDom0630_1550) {
             expectedStart = '06:30';
         }
+        if (stdAtrasos && stdPlan) expectedStart = stdPlan.start;
         const expectedStartDate = new Date(day);
         const [eh, em] = expectedStart.split(':').map(Number);
         expectedStartDate.setHours(eh, em, 0, 0);
@@ -2647,8 +2723,9 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
         if (shouldWork && isPast && !hasAnyEntry && !hasAbono) {
             atrasoMinutes = expectedMinutes;
         } else if (shouldWork && hasAnyEntry) {
-            const tolBatida = (mins: number) => (mins <= 5 ? 0 : mins);
-            const minDaily = 10;
+            const tolLimit = stdAtrasos ? stdAtrasos.tolerance_minutes : 5;
+            const tolBatida = (mins: number) => (mins <= tolLimit ? 0 : mins);
+            const minDaily = tolLimit * 2;
             const expectedEndDate = new Date(expectedStartDate.getTime() + (expectedMinutes + stipulatedInterval) * 60000);
             const actualStartDate = entrada1 ? new Date(entrada1.timestamp) : undefined;
             const endEntry = saida2 || saida1;
@@ -2729,7 +2806,7 @@ export const generateRelatorioAtrasosPDF = async (employeeId: string, monthStr: 
             flexInputsAtrasos.push({
                 key,
                 date: day,
-                expectedMinutes: expectedMinutesFromDayCfg(customSchedule?.[String(dow)]),
+                expectedMinutes: stdAtrasos ? (stdPlan?.expectedMinutes ?? 0) : expectedMinutesFromDayCfg(customSchedule?.[String(dow)]),
                 workedMinutes: worked,
                 intervalMinutes: breakMins,
                 hasAbono,
