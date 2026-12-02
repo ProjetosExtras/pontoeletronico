@@ -1,4 +1,4 @@
-import { Calendar, Home, Inbox, Search, Settings, Users, FileText, Clock, LogOut, CalendarRange, CalendarCheck, CalendarDays, BarChart3, ShieldCheck } from "lucide-react"
+import { Calendar, Home, Inbox, Search, Settings, Users, FileText, Clock, LogOut, CalendarRange, CalendarCheck, CalendarDays, BarChart3, ShieldCheck, ScanFace } from "lucide-react"
 import {
   Sidebar,
   SidebarContent,
@@ -29,6 +29,12 @@ const items = [
     tip: "Cadastro de funcionários: dados, matrícula, admissão, PIN e escala de cada um.",
     url: "/dashboard/funcionarios",
     icon: Users,
+  },
+  {
+    title: "Biometria Facial",
+    tip: "Cadastre o rosto de cada funcionário pela matrícula. A tela de ponto confere o rosto antes de registrar a batida.",
+    url: "/dashboard/biometria",
+    icon: ScanFace,
   },
   {
     title: "Escalas",

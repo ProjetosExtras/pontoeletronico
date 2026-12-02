@@ -31,6 +31,7 @@ import WorkShifts from "./pages/dashboard/WorkShifts";
 import StandardSchedules from "./pages/dashboard/StandardSchedules";
 import Holidays from "./pages/dashboard/Holidays";
 import SystemRules from "./pages/dashboard/SystemRules";
+import FaceBiometrics from "./pages/dashboard/FaceBiometrics";
 import WorkJourneyCharts from "./pages/dashboard/WorkJourneyCharts";
 
 const App = () => (
@@ -56,6 +57,7 @@ const App = () => (
           <Route path="/dashboard/escala-padrao" element={<StandardSchedules />} />
           <Route path="/dashboard/feriados" element={<Holidays />} />
           <Route path="/dashboard/regras" element={<SystemRules />} />
+          <Route path="/dashboard/biometria" element={<FaceBiometrics />} />
           <Route path="/dashboard/configuracoes" element={<Settings />} />
           <Route path="/dashboard/jornadas" element={<WorkJourneyCharts />} />
 
