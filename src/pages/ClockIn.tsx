@@ -34,12 +34,11 @@ type Auth = { kind: "face"; descriptor: number[] } | { kind: "cpf"; code: string
 
 const COMPANY_KEY = "ponto.empresa";
 const RESET_AFTER_MS = 4000;
-/** Tela de botões parada por mais que isto volta ao início. */
-const IDLE_PUNCH_MS = 30000;
-/** Câmera ligada sem reconhecer ninguém por mais que isto volta ao descanso. */
-const IDLE_FACE_MS = 30000;
-/** Matrícula/CPF sem digitação por mais que isto volta ao descanso. */
-const IDLE_TYPING_MS = 60000;
+/**
+ * Tocou para bater o ponto e não marcou: volta ao descanso depois de 1 minuto
+ * parado (câmera ligada, botões de ponto ou matrícula/CPF sem digitação).
+ */
+const IDLE_MS = 60000;
 /** O CNPJ é pedido de novo a cada 30 dias neste aparelho. */
 const COMPANY_DAYS = 30;
 /** Tentativas de rosto antes de pedir matrícula e CPF. */
@@ -184,11 +183,9 @@ const ClockIn = () => {
 
   // Câmera, digitação ou botões esquecidos abertos: volta ao descanso
   useEffect(() => {
-    const ms = step === "face" ? IDLE_FACE_MS
-      : step === "matricula" || step === "cpf" ? IDLE_TYPING_MS
-      : step === "ponto" ? IDLE_PUNCH_MS : 0;
-    if (!ms || busy) return;
-    idleTimer.current = setTimeout(resetEmployee, ms);
+    const active = step === "face" || step === "matricula" || step === "cpf" || step === "ponto";
+    if (!active || busy) return;
+    idleTimer.current = setTimeout(resetEmployee, IDLE_MS);
     return () => { if (idleTimer.current) clearTimeout(idleTimer.current); };
   }, [step, resetEmployee, busy, faceTry, code, cpf3]);
 
