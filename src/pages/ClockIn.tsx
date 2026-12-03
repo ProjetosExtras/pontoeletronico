@@ -7,6 +7,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { kioskRpc } from "@/lib/supabaseKiosk";
 import FaceCapture from "@/components/FaceCapture";
+import { announceFaceNotFound, playErrorSound, playSuccessSound, unlockKioskAudio } from "@/utils/kioskSounds";
 
 type PunchType = "entrada" | "intervalo" | "retorno" | "saida";
 /**
@@ -164,6 +165,7 @@ const ClockIn = () => {
 
   /** Toque na tela de descanso: liga a câmera (ou vai para a matrícula se não houver câmera). */
   const wakeUp = () => {
+    unlockKioskAudio();
     setFaceFailed(null);
     setFaceFails(0);
     setFaceTry((t) => t + 1);
@@ -251,6 +253,7 @@ const ClockIn = () => {
       if (error) throw new Error(rpcError(error));
       const res = data as { ok: boolean; name?: string; punches?: Punch[]; message?: string; reason?: string };
       if (!res?.ok) {
+        announceFaceNotFound();
         if (res?.reason === "no_enrollments") {
           setFaceUnavailable(res.message || "Nenhuma biometria cadastrada.");
           goToCpfFallback();
@@ -304,6 +307,7 @@ const ClockIn = () => {
       if (error) throw new Error(rpcError(error));
       const res = data as { ok: boolean; name?: string; punches?: Punch[] };
       if (!res?.ok) {
+        playErrorSound();
         toast.error("Matrícula ou CPF não conferem.", { description: "Após 5 tentativas erradas a matrícula fica bloqueada por 15 minutos." });
         setCpf3("");
         return;
@@ -345,9 +349,11 @@ const ClockIn = () => {
       setTodayPunches((p) => [...p, punch]);
       setLastPunch(punch);
       setStep("sucesso");
+      playSuccessSound();
       toast.success(`${TYPE_LABELS[type]} registrada às ${hhmm(res.timestamp)}`, { description: "Registro salvo com sucesso!" });
       resetTimer.current = setTimeout(resetEmployee, RESET_AFTER_MS);
     } catch (err) {
+      playErrorSound();
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -444,7 +450,7 @@ const ClockIn = () => {
                   </p>
                 </button>
                 {!faceUnavailable && (
-                  <Button type="button" variant="ghost" className="w-full" onClick={() => goToCpfFallback()}>
+                  <Button type="button" variant="ghost" className="w-full" onClick={() => { unlockKioskAudio(); goToCpfFallback(); }}>
                     <KeyRound className="h-4 w-4" />
                     Usar matrícula e CPF
                   </Button>
