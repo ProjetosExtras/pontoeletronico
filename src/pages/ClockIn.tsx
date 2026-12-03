@@ -7,7 +7,8 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { kioskRpc } from "@/lib/supabaseKiosk";
 import FaceCapture from "@/components/FaceCapture";
-import { announceFaceNotFound, playErrorSound, playSuccessSound, unlockKioskAudio } from "@/utils/kioskSounds";
+import { announceFaceNotFound, playErrorSound, playSuccessSound, speak, unlockKioskAudio } from "@/utils/kioskSounds";
+import { averageDescriptor, readingsAgree } from "@/utils/faceBiometrics";
 
 type PunchType = "entrada" | "intervalo" | "retorno" | "saida";
 /**
@@ -246,7 +247,20 @@ const ClockIn = () => {
   // ---------------- Rosto ----------------
   const handleFace = async (descriptors: number[][]) => {
     if (!company) return;
-    const d = descriptors[0];
+    // Três leituras do mesmo rosto: se não baterem entre si, a imagem estava ruim
+    if (!readingsAgree(descriptors)) {
+      announceFaceNotFound();
+      const fails = faceFails + 1;
+      if (fails >= MAX_FACE_TRIES) {
+        setFaceFails(0);
+        goToCpfFallback("Rosto não reconhecido.");
+        return;
+      }
+      setFaceFails(fails);
+      setFaceFailed("Leitura instável. Fique parado, de frente para a câmera.");
+      return;
+    }
+    const d = averageDescriptor(descriptors);
     setBusy(true);
     try {
       const { data, error } = await kioskRpc("kiosk_identify_by_face", { p_company_id: company.id, p_descriptor: d });
@@ -271,6 +285,8 @@ const ClockIn = () => {
       }
       setAuth({ kind: "face", descriptor: d });
       setEmployeeName(res.name || "");
+      // Fala o nome para a pessoa perceber se foi identificada errado
+      if (res.name) speak(res.name.split(" ")[0]);
       setTodayPunches(res.punches || []);
       setStep("ponto");
     } catch (err) {
@@ -482,7 +498,7 @@ const ClockIn = () => {
                     <span>Identificando...</span>
                   </div>
                 ) : (
-                  <FaceCapture key={faceTry} onDone={handleFace} onError={handleCameraError} />
+                  <FaceCapture key={faceTry} samples={3} readingsPerSample={2} onDone={handleFace} onError={handleCameraError} />
                 )}
                 <div className="flex gap-2">
                   <Button type="button" variant="ghost" className="flex-1" onClick={resetEmployee} disabled={busy}>
@@ -561,7 +577,10 @@ const ClockIn = () => {
                   <p className="text-sm text-muted-foreground">
                     {auth?.kind === "face" ? "Identificado pelo rosto" : "Funcionário identificado"}
                   </p>
-                  <h2 className="text-xl font-semibold text-foreground">{employeeName}</h2>
+                  <h2 className="text-2xl font-bold text-foreground">{employeeName}</h2>
+                  {auth?.kind === "face" && (
+                    <p className="text-sm font-medium text-warning">Confira se é você antes de marcar.</p>
+                  )}
                 </div>
 
                 <div className="bg-secondary/50 rounded-lg p-4">
@@ -594,9 +613,20 @@ const ClockIn = () => {
                   ))}
                 </div>
 
-                <Button variant="ghost" className="w-full" onClick={resetEmployee} disabled={busy}>
-                  {auth?.kind === "face" ? "Não sou eu / Cancelar" : "Cancelar"}
-                </Button>
+                {auth?.kind === "face" ? (
+                  <div className="flex gap-2">
+                    <Button variant="ghost" className="flex-1" onClick={resetEmployee} disabled={busy}>
+                      Cancelar
+                    </Button>
+                    <Button variant="outline" className="flex-1 border-destructive text-destructive" onClick={() => { setAuth(null); goToCpfFallback(); }} disabled={busy}>
+                      Não sou eu
+                    </Button>
+                  </div>
+                ) : (
+                  <Button variant="ghost" className="w-full" onClick={resetEmployee} disabled={busy}>
+                    Cancelar
+                  </Button>
+                )}
               </div>
             )}
 

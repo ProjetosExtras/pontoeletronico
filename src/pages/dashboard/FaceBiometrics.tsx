@@ -18,16 +18,18 @@ type Emp = { id: string; name: string; code: string | null; cpf: string | null }
 type Sample = { id: string; employee_id: string; descriptor: number[]; created_at: string };
 
 const TABLE = "employee_face_samples";
-const ENROLL_SAMPLES = 3;
+// Duas capturas de frente: na tela de ponto pelo menos 2 fotos precisam conferir
+const ENROLL_SAMPLES = 4;
 const ENROLL_HINTS = [
   "Olhe de frente para a câmera.",
+  "Continue de frente, sem sorrir.",
   "Vire levemente o rosto para a esquerda.",
   "Vire levemente o rosto para a direita.",
 ];
 /** Amostras do mesmo cadastro mais distantes que isto indicam captura ruim. */
-const MAX_INTERNAL_DISTANCE = 0.6;
+const MAX_INTERNAL_DISTANCE = 0.5;
 /** Rosto parecido demais com o de outro funcionário. */
-const DUPLICATE_DISTANCE = 0.45;
+const DUPLICATE_DISTANCE = 0.5;
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String((e as { message?: string })?.message || e));
 const isMissingTable = (e: { code?: string; message?: string } | null) =>

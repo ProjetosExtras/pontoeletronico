@@ -38,7 +38,8 @@ export interface FaceReading {
 export const readFace = async (video: HTMLVideoElement): Promise<FaceReading | null> => {
     const faceapi = await loadFaceApi();
     if (!video.videoWidth) return null;
-    const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 });
+    // Entrada maior e detecção mais exigente: rosto mais bem alinhado, descritor mais confiável
+    const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.6 });
     const all = await faceapi.detectAllFaces(video, options).withFaceLandmarks().withFaceDescriptors();
     if (all.length !== 1) return null;
     const r = all[0];
@@ -55,8 +56,20 @@ export const faceDistance = (a: number[], b: number[]) =>
 export const averageDescriptor = (list: number[][]) =>
     list[0].map((_, i) => list.reduce((acc, d) => acc + d[i], 0) / list.length);
 
-/** Mesmo limite usado no banco (face_match_threshold). */
-export const FACE_MATCH_THRESHOLD = 0.5;
+/** Mesmo limite usado no banco (face_match_threshold). Quanto menor, mais rígido. */
+export const FACE_MATCH_THRESHOLD = 0.42;
+
+/** Leituras seguidas do mesmo rosto precisam bater entre si (senão a imagem estava ruim ou mudou de pessoa). */
+export const READINGS_MAX_SPREAD = 0.4;
+
+export const readingsAgree = (list: number[][], maxSpread = READINGS_MAX_SPREAD) => {
+    for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+            if (faceDistance(list[i], list[j]) > maxSpread) return false;
+        }
+    }
+    return list.length > 0;
+};
 
 export const startCamera = async (video: HTMLVideoElement): Promise<MediaStream> => {
     if (!navigator.mediaDevices?.getUserMedia) {
