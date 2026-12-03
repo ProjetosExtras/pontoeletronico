@@ -43,7 +43,6 @@ import {
   type StdDay,
   type StdKind,
 } from "@/utils/standardSchedule";
-import { FLEX_DEFAULTS, type FlexConfig } from "@/utils/flexibleCompensation";
 
 type EmployeeRow = {
   id: string;
@@ -115,8 +114,6 @@ function ScheduleDialog({
   }, [open, initial]);
 
   const validation = useMemo(() => validateStandardSchedule(s), [s]);
-  const flex: FlexConfig = { ...FLEX_DEFAULTS, ...(s.flex || {}) };
-  const setFlex = (patch: Partial<FlexConfig>) => setS((p) => ({ ...p, flex: { ...FLEX_DEFAULTS, ...(p.flex || {}), ...patch } }));
 
   const applyPreset = (idx: number) => {
     const preset = PRESETS[idx];
@@ -173,8 +170,9 @@ function ScheduleDialog({
         description: s.description || null,
         kind: s.kind,
         config: s.kind === "semanal" ? { days: s.config.days || {} } : { cycle: s.config.cycle || [], anchor_date: s.config.anchor_date, sunday_off: !!s.config.sunday_off },
-        tolerance_minutes: s.tolerance_minutes,
-        flex: s.flex?.enabled ? flex : null,
+        // Tolerância é a da CLT (regra do sistema); compensação flexível não existe mais.
+        tolerance_minutes: 5,
+        flex: null,
         active: s.active,
       };
       const { error } = s.id
@@ -285,65 +283,10 @@ function ScheduleDialog({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-xs font-medium" htmlFor="std-tol">Tolerância por marcação (min) <HelpTip text="Variações de até este valor por marcação (o dobro no dia) não geram falta nem extra. CLT art. 58, §1º: até 5 min." /></label>
-              <Input id="std-tol" type="number" min={0} max={10} value={s.tolerance_minutes} onChange={(e) => setS({ ...s, tolerance_minutes: Number(e.target.value) || 0 })} />
-            </div>
-            <label className="flex items-center gap-2 text-sm sm:pt-6">
-              <Switch checked={s.active} onCheckedChange={(c) => setS({ ...s, active: c })} />
-              Escala ativa
-            </label>
-          </div>
-
-          <div className="border rounded-md p-3 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-medium">Compensado: horário e dia de trabalho flexível</p>
-                <p className="text-xs text-muted-foreground">Apura pelo saldo do período em vez do dia/horário previsto.</p>
-              </div>
-              <Switch checked={!!s.flex?.enabled} onCheckedChange={(c) => setFlex({ enabled: c })} aria-label="Habilitar compensação flexível" />
-            </div>
-            {s.flex?.enabled && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Select value={flex.period} onValueChange={(v) => setFlex({ period: v as FlexConfig["period"] })}>
-                  <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="semanal">Apuração semanal</SelectItem>
-                    <SelectItem value="mensal">Apuração mensal</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Input placeholder="Referência do acordo" value={flex.agreementReference || ""} onChange={(e) => setFlex({ agreementReference: e.target.value })} />
-                {flex.period === "mensal" && (
-                  <div className="space-y-1 sm:col-span-2">
-                    <label className="text-xs font-medium" htmlFor="std-monthly">Carga horária mensal (horas) — opcional</label>
-                    <Input
-                      id="std-monthly"
-                      type="number"
-                      min={0}
-                      max={220}
-                      step={0.5}
-                      className="w-40"
-                      placeholder="Ex.: 45"
-                      value={flex.monthlyTargetMinutes ? flex.monthlyTargetMinutes / 60 : ""}
-                      onChange={(e) => {
-                        const h = Number(e.target.value);
-                        setFlex({ monthlyTargetMinutes: Number.isFinite(h) && h > 0 ? Math.round(h * 60) : undefined });
-                      }}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Se preenchida, o mês é apurado contra esta carga (ex.: 45h), e não contra a soma dos dias da escala.
-                      Os dias marcados acima servem de referência para o horário e para não marcar falta em dia sem trabalho.
-                    </p>
-                  </div>
-                )}
-                <label className="flex items-start gap-2 text-sm sm:col-span-2">
-                  <Checkbox checked={flex.hasAgreement} onCheckedChange={(c) => setFlex({ hasAgreement: c === true })} />
-                  Existe acordo individual ou instrumento coletivo válido autorizando a compensação
-                </label>
-              </div>
-            )}
-          </div>
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={s.active} onCheckedChange={(c) => setS({ ...s, active: c })} />
+            Escala ativa
+          </label>
 
           <div className="rounded-md border p-3 space-y-1.5" aria-live="polite">
             {validation.errors.length === 0 ? (
@@ -585,7 +528,6 @@ export default function StandardSchedules() {
                       <TableCell className="font-medium">
                         {s.name}
                         {!s.active && <Badge variant="outline" className="ml-2">Inativa</Badge>}
-                        {s.flex?.enabled && <Badge variant="secondary" className="ml-2">Flexível</Badge>}
                       </TableCell>
                       <TableCell>{s.kind === "semanal" ? "Semanal" : "Ciclo"}</TableCell>
                       <TableCell className="text-sm max-w-xs">{describeSchedule(s)}</TableCell>

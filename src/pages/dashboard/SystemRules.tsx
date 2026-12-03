@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import DashboardLayout from "@/components/dashboard/DashboardLayout";
 import { HelpTip, Tip } from "@/components/dashboard/HelpTip";
+import { DayClassificationDialog } from "@/components/dashboard/DayClassificationDialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { toast } from "sonner";
@@ -14,6 +14,7 @@ import {
   RULE_CATALOG,
   RULE_DEFAULTS,
   RULES_TABLE,
+  TOLERANCIA_CLT_MINUTOS,
   normalizeRuleSettings,
   type RuleInfo,
   type RuleSettings,
@@ -33,8 +34,9 @@ type Emp = {
 type Usage = {
   employees: Emp[];
   holidaysThisYear: number | null; // null = tabela não existe
-  stdSchedules: { id: string; active: boolean; tolerance_minutes: number; flex: { enabled?: boolean } | null }[] | null;
-  flexShifts: number;
+  stdSchedules: { id: string; active: boolean }[] | null;
+  /** Dias classificados (folga/falta) no mês atual; null = tabela não existe. */
+  classifiedThisMonth: number | null;
 };
 
 const isMissingTable = (error: { code?: string; message?: string } | null, table: string) =>
@@ -47,13 +49,11 @@ function ruleCheck(key: ToggleRuleKey, s: RuleSettings, u: Usage): { inUse: bool
   const linked = u.employees.filter((e) => e.standard_schedule_id);
   const stdActive = (u.stdSchedules || []).filter((x) => x.active);
   switch (key) {
-    case "tolerancia": {
-      const own = stdActive.filter((x) => x.tolerance_minutes !== s.tolerancia_minutos).length;
+    case "tolerancia":
       return {
-        inUse: s.tolerancia_minutos > 0 || stdActive.some((x) => x.tolerance_minutes > 0),
-        detail: `${s.tolerancia_minutos} min por marcação, até ${s.tolerancia_minutos * 2} min no dia${own ? `. ${plural(own, "escala padrão usa", "escalas padrão usam")} tolerância própria` : ""}.`,
+        inUse: u.employees.length > 0,
+        detail: `${TOLERANCIA_CLT_MINUTOS} min por marcação, até ${TOLERANCIA_CLT_MINUTOS * 2} min no dia, para todos os funcionários e escalas.`,
       };
-    }
     case "feriados":
       if (u.holidaysThisYear === null) return { inUse: false, detail: "Tabela de feriados não criada (rode create_holidays_table.sql)." };
       return {
@@ -68,17 +68,14 @@ function ruleCheck(key: ToggleRuleKey, s: RuleSettings, u: Usage): { inUse: bool
         inUse: linked.length > 0,
         detail: `${plural(stdActive.length, "escala ativa", "escalas ativas")}, ${plural(linked.length, "funcionário vinculado", "funcionários vinculados")}.`,
       };
-    case "compensacao_flexivel": {
-      const stdFlex = stdActive.filter((x) => x.flex?.enabled);
-      const empFlex = linked.filter((e) => stdFlex.some((x) => x.id === e.standard_schedule_id)).length;
-      const total = stdFlex.length + u.flexShifts;
+    case "flexibilizacao_dias":
+      if (u.classifiedThisMonth === null) {
+        return { inUse: false, detail: "Tabela de classificação de dias não criada (rode create_day_classifications_table.sql)." };
+      }
       return {
-        inUse: total > 0,
-        detail: total > 0
-          ? `${plural(stdFlex.length, "escala padrão", "escalas padrão")} e ${plural(u.flexShifts, "escala", "escalas")} com jornada flexível (${plural(empFlex, "funcionário", "funcionários")} pela escala padrão).`
-          : "Nenhuma escala com jornada flexível.",
+        inUse: u.employees.length > 0,
+        detail: `Vale para todos os funcionários. ${plural(u.classifiedThisMonth, "dia classificado", "dias classificados")} como folga ou falta neste mês.`,
       };
-    }
     case "deteccao_12x36": {
       const loose = u.employees.filter((e) => !e.standard_schedule_id && !e.work_shift_id && (!e.shift_type || e.shift_type === "auto"));
       return {
@@ -157,12 +154,15 @@ export default function SystemRules() {
       if (!cid) throw new Error("Empresa não encontrada");
 
       const year = new Date().getFullYear();
-      const [rulesRes, empRes, holRes, stdRes, shiftRes] = await Promise.all([
+      const monthStart = new Date(year, new Date().getMonth(), 1);
+      const monthEnd = new Date(year, new Date().getMonth() + 1, 0);
+      const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const [rulesRes, empRes, holRes, stdRes, clsRes] = await Promise.all([
         supabase.from(RULES_TABLE).select("settings").eq("company_id", cid).maybeSingle(),
         supabase.from("employees").select("id, name, code, shift_type, work_shift_id, standard_schedule_id, work_shifts(type, schedule_json)").eq("company_id", cid).order("name"),
         supabase.from("holidays").select("id, holiday_date, recurring").eq("company_id", cid),
-        supabase.from("standard_schedules").select("id, active, tolerance_minutes, flex").eq("company_id", cid),
-        supabase.from("work_shifts").select("id, schedule_json").eq("company_id", cid),
+        supabase.from("standard_schedules").select("id, active").eq("company_id", cid),
+        supabase.from("day_classifications").select("id", { count: "exact" }).eq("company_id", cid).gte("day", iso(monthStart)).lte("day", iso(monthEnd)),
       ]);
 
       const missing = isMissingTable(rulesRes.error, RULES_TABLE);
@@ -174,16 +174,12 @@ export default function SystemRules() {
       const holidays = holRes.error
         ? null
         : (holRes.data || []).filter((h: { holiday_date: string; recurring: boolean }) => h.recurring || h.holiday_date.startsWith(String(year))).length;
-      const flexShifts = (shiftRes.data || []).filter((w: { schedule_json: unknown }) => {
-        const j = w.schedule_json as { flex?: { enabled?: boolean } } | null;
-        return !!j?.flex?.enabled;
-      }).length;
 
       setUsage({
         employees: (empRes.data || []) as unknown as Emp[],
         holidaysThisYear: holidays,
         stdSchedules: stdRes.error ? null : (stdRes.data as Usage["stdSchedules"]),
-        flexShifts,
+        classifiedThisMonth: clsRes.error ? null : (clsRes.count ?? 0),
       });
       setCheckedAt(new Date());
     } catch (error: unknown) {
@@ -290,21 +286,7 @@ export default function SystemRules() {
                     <AppliesTo items={r.appliesTo} />
                   </div>
                   <div className="flex items-center gap-3">
-                    {key === "tolerancia" && (
-                      <div className="flex items-center gap-1">
-                        <Input
-                          type="number"
-                          min={0}
-                          max={10}
-                          className="h-8 w-16"
-                          value={draft.tolerancia_minutos}
-                          disabled={!draft.tolerancia || missingTable}
-                          onChange={(e) => setDraft({ ...draft, tolerancia_minutos: Math.min(10, Math.max(0, Number(e.target.value) || 0)) })}
-                        />
-                        <span className="text-xs text-muted-foreground">min</span>
-                        <HelpTip text="Tolerância por marcação para quem não tem escala padrão (a CLT permite até 5 min por marcação e 10 min no dia). Quem tem escala padrão usa a tolerância da própria escala." />
-                      </div>
-                    )}
+                    {key === "flexibilizacao_dias" && <DayClassificationDialog />}
                     <Tip text={missingTable ? "Crie a tabela de regras para poder alterar." : saved[key] ? "Desligar esta regra" : "Ligar esta regra"}>
                       <span>
                         <Switch

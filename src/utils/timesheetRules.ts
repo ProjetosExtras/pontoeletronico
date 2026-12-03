@@ -5,38 +5,49 @@
 import { supabase } from '@/lib/supabase';
 
 export interface RuleSettings {
-    /** CLT art. 58, §1º: variações de até X min por marcação (2X no dia) não contam. */
+    /**
+     * CLT art. 58, §1º: variações de até 5 min por marcação, limitadas a 10 min
+     * no dia, não contam. É a única tolerância: não há tolerância por escala.
+     */
     tolerancia: boolean;
-    /** Tolerância por marcação quando o funcionário não tem escala padrão. */
-    tolerancia_minutos: number;
     feriados: boolean;
     escala_padrao: boolean;
-    compensacao_flexivel: boolean;
+    /**
+     * Flexibilização dos dias de trabalho: o dia trabalhado fora da escala conta
+     * como dia normal, e o dia previsto não trabalhado fica para classificação
+     * manual (folga ou falta), em vez de virar falta automática.
+     */
+    flexibilizacao_dias: boolean;
     /** Reconhece 12x36 pelas batidas quando o funcionário não tem escala definida. */
     deteccao_12x36: boolean;
     /** No 12x36 sem batida de intervalo, desconta o intervalo previsto (pré-assinalado). */
     intervalo_pre_assinalado: boolean;
 }
 
-export type ToggleRuleKey = Exclude<keyof RuleSettings, 'tolerancia_minutos'>;
+export type ToggleRuleKey = keyof RuleSettings;
+
+/** CLT art. 58, §1º: minutos por marcação (o limite do dia é o dobro). */
+export const TOLERANCIA_CLT_MINUTOS = 5;
 
 export const RULE_DEFAULTS: RuleSettings = {
     tolerancia: true,
-    tolerancia_minutos: 5,
     feriados: true,
     escala_padrao: true,
-    compensacao_flexivel: true,
+    flexibilizacao_dias: false,
     deteccao_12x36: true,
     intervalo_pre_assinalado: true,
 };
 
 export const RULES_TABLE = 'timesheet_rule_settings';
 
+/** Só as chaves conhecidas, como booleanos (descarta configurações antigas). */
 export const normalizeRuleSettings = (raw: unknown): RuleSettings => {
-    const s = { ...RULE_DEFAULTS, ...((raw && typeof raw === 'object') ? raw as Partial<RuleSettings> : {}) };
-    const tol = Number(s.tolerancia_minutos);
-    s.tolerancia_minutos = Number.isFinite(tol) ? Math.min(10, Math.max(0, Math.round(tol))) : RULE_DEFAULTS.tolerancia_minutos;
-    return s;
+    const src = (raw && typeof raw === 'object') ? raw as Record<string, unknown> : {};
+    const out = { ...RULE_DEFAULTS };
+    (Object.keys(RULE_DEFAULTS) as ToggleRuleKey[]).forEach((k) => {
+        if (typeof src[k] === 'boolean') out[k] = src[k] as boolean;
+    });
+    return out;
 };
 
 /** Regras da empresa. Se a tabela ainda não existir, devolve o padrão. */
@@ -50,9 +61,64 @@ export const loadRuleSettings = async (companyId: string): Promise<RuleSettings>
     return normalizeRuleSettings(data.settings);
 };
 
-/** Tolerância por marcação efetiva: 0 com a regra desligada. */
-export const toleranceFor = (rules: RuleSettings, std?: { tolerance_minutes: number } | null) =>
-    !rules.tolerancia ? 0 : (std ? std.tolerance_minutes : rules.tolerancia_minutos);
+/** Tolerância por marcação efetiva: 5 min (CLT) com a regra ligada, 0 desligada. */
+export const toleranceFor = (rules: RuleSettings) => (rules.tolerancia ? TOLERANCIA_CLT_MINUTOS : 0);
+
+/**
+ * CLT art. 58, §1º, aplicado a um dia: as variações não contam quando nenhuma
+ * marcação passa de 5 min e a soma do dia não passa de 10 min. Se passar, conta
+ * o tempo todo.
+ */
+export const exceedsTolerance = (rules: RuleSettings, variations: number[]) => {
+    const tol = toleranceFor(rules);
+    const total = variations.reduce((a, v) => a + Math.max(0, v), 0);
+    if (total === 0) return false;
+    return variations.some((v) => v > tol) || total > tol * 2;
+};
+
+// ---------------------------------------------------------------------
+// Classificação manual de dias (regra "Flexibilização dos dias de trabalho")
+// ---------------------------------------------------------------------
+
+export type DayClassification = 'folga' | 'falta';
+
+export const DAY_CLASSIFICATIONS_TABLE = 'day_classifications';
+
+/** employee_id -> (yyyy-MM-dd -> classificação). Sem a tabela, mapa vazio. */
+export const loadDayClassifications = async (
+    companyId: string,
+    startKey: string,
+    endKey: string,
+    employeeId?: string,
+): Promise<Map<string, Map<string, DayClassification>>> => {
+    let q = supabase
+        .from(DAY_CLASSIFICATIONS_TABLE)
+        .select('employee_id, day, kind')
+        .eq('company_id', companyId)
+        .gte('day', startKey)
+        .lte('day', endKey);
+    if (employeeId && employeeId !== 'all') q = q.eq('employee_id', employeeId);
+    const { data, error } = await q;
+    const out = new Map<string, Map<string, DayClassification>>();
+    if (error || !data) return out;
+    for (const r of data as { employee_id: string; day: string; kind: DayClassification }[]) {
+        if (!out.has(r.employee_id)) out.set(r.employee_id, new Map());
+        out.get(r.employee_id)!.set(String(r.day).slice(0, 10), r.kind);
+    }
+    return out;
+};
+
+/** Carga de referência para dia trabalhado fora da escala: a carga mais comum dos dias previstos. */
+export const referenceLoad = (expectedByDay: number[]) => {
+    const counts = new Map<number, number>();
+    for (const m of expectedByDay) if (m > 0) counts.set(m, (counts.get(m) || 0) + 1);
+    let best = 0;
+    let bestCount = 0;
+    counts.forEach((c, m) => {
+        if (c > bestCount || (c === bestCount && m > best)) { best = m; bestCount = c; }
+    });
+    return best;
+};
 
 // ---------------------------------------------------------------------
 // Catálogo exibido na página "Regras do Sistema"
@@ -79,7 +145,7 @@ export const RULE_CATALOG: RuleInfo[] = [
         key: 'tolerancia', toggle: 'tolerancia', category: 'configuravel', appliesTo: ALL,
         title: 'Tolerância de marcação',
         basis: 'CLT art. 58, §1º',
-        description: 'Variações de até 5 min por marcação, limitadas a 10 min no dia, não geram falta nem hora extra. Se passar do limite, conta o tempo todo. Na escala padrão vale a tolerância cadastrada na escala.',
+        description: 'Variações de até 5 min por marcação, limitadas a 10 min no dia, não geram falta nem hora extra. Se passar do limite, conta o tempo todo.',
     },
     {
         key: 'feriados', toggle: 'feriados', category: 'configuravel', appliesTo: ALL,
@@ -92,10 +158,9 @@ export const RULE_CATALOG: RuleInfo[] = [
         description: 'O funcionário vinculado a uma escala padrão segue essa escala, acima da escala cadastrada, das regras por matrícula e da opção escolhida na tela. A escala é validada antes de gerar a folha.',
     },
     {
-        key: 'compensacao_flexivel', toggle: 'compensacao_flexivel', category: 'configuravel', appliesTo: ALL,
-        title: 'Compensação de horário flexível',
-        basis: 'CLT art. 59, §§ 2º, 5º e 6º',
-        description: 'Nas escalas com jornada flexível, faltas e extras são apurados pelo saldo da semana ou do mês e lançados nos dias em que ocorreram. Respeita os limites de 10h/dia e 44h/semana e alerta intervalo e interjornada.',
+        key: 'flexibilizacao_dias', toggle: 'flexibilizacao_dias', category: 'configuravel', appliesTo: ALL,
+        title: 'Flexibilização dos dias de trabalho',
+        description: 'Permite o reconhecimento de jornadas realizadas em dias diferentes daqueles previstos na escala cadastrada. Os dias trabalhados são considerados normalmente, enquanto os dias originalmente previstos e não trabalhados permanecem disponíveis para classificação manual como folga ou falta.',
     },
     {
         key: 'deteccao_12x36', toggle: 'deteccao_12x36', category: 'configuravel', appliesTo: ALL,
@@ -113,7 +178,7 @@ export const RULE_CATALOG: RuleInfo[] = [
     {
         key: 'falta_ausencia', category: 'legal', appliesTo: ALL,
         title: 'Falta por ausência',
-        description: 'Dia de escala já passado sem nenhuma batida e sem abono conta a carga prevista do dia como falta.',
+        description: 'Dia de escala já passado sem nenhuma batida e sem abono conta a carga prevista do dia como falta. Com a flexibilização dos dias ligada, só conta como falta depois de classificado como falta.',
     },
     {
         key: 'abono', category: 'legal', appliesTo: ALL,
@@ -152,12 +217,6 @@ export const RULE_CATALOG: RuleInfo[] = [
         key: 'override_tela', category: 'legal', appliesTo: ALL,
         title: 'Escala escolhida na geração',
         description: 'A opção de escala escolhida na tela de geração vale para aquela folha, exceto para quem tem escala padrão (quando a regra está ligada).',
-    },
-    {
-        key: 'limites_flex', category: 'legal', appliesTo: ALL,
-        title: 'Limites legais da compensação',
-        basis: 'CLT arts. 59, 66 e 71; CF art. 7º, XIII',
-        description: 'Na jornada flexível, o que passa de 10h/dia ou 44h/semana vira extra sem compensação; interjornada menor que 11h e intervalo abaixo do mínimo são sinalizados.',
     },
 ];
 

@@ -5,7 +5,6 @@
 
 import { differenceInCalendarDays, getDay } from 'date-fns';
 import { supabase } from '@/lib/supabase';
-import type { FlexConfig } from './flexibleCompensation';
 
 export type StdKind = 'semanal' | 'ciclo';
 
@@ -29,8 +28,10 @@ export interface StandardSchedule {
     description?: string | null;
     kind: StdKind;
     config: StdConfig;
-    tolerance_minutes: number;
-    flex?: Partial<FlexConfig> | null;
+    /** Coluna antiga: ignorada. A tolerância é a da CLT, definida nas Regras do Sistema. */
+    tolerance_minutes?: number;
+    /** Coluna antiga (compensação flexível, removida): ignorada. */
+    flex?: unknown;
     active: boolean;
 }
 
@@ -213,16 +214,6 @@ export const validateStandardSchedule = (s: StandardSchedule): ValidationResult 
                 warnings.push(`Média semanal de ${fmtMin(avgWeek)} acima de 44h.`);
             }
         }
-    }
-
-    if (s.tolerance_minutes < 0 || s.tolerance_minutes > 10) {
-        errors.push('Tolerância deve ficar entre 0 e 10 minutos (CLT art. 58 §1º).');
-    }
-    if (s.flex?.enabled && (s.flex.monthlyTargetMinutes || 0) > 220 * 60) {
-        errors.push('Carga horária mensal acima de 220h (limite de 44h semanais).');
-    }
-    if (s.flex?.enabled && !s.flex.hasAgreement) {
-        errors.push('Compensação flexível ligada sem acordo de compensação confirmado.');
     }
 
     return { errors: Array.from(new Set(errors)), warnings: Array.from(new Set(warnings)) };

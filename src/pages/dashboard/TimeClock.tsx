@@ -8,6 +8,7 @@ import { format, startOfMonth, endOfMonth, eachDayOfInterval, differenceInCalend
 import { EditEntryDialog } from "@/components/dashboard/EditEntryDialog";
 import { CreateEntryDialog } from "@/components/dashboard/CreateEntryDialog";
 import { ImportEntriesDialog } from "@/components/dashboard/ImportEntriesDialog";
+import { DayClassificationDialog } from "@/components/dashboard/DayClassificationDialog";
 import {
     Select,
     SelectContent,
@@ -437,6 +438,7 @@ const TimeClock = () => {
                 preSelectedEmployeeId={selectedEmployee} 
                 preSelectedDate={selectedDay || undefined}
             />
+            <DayClassificationDialog preSelectedEmployeeId={selectedEmployee} preSelectedMonth={selectedMonth} />
             <Button variant="destructive" onClick={() => setIsClearDialogOpen(true)}>
                 <Trash2 className="mr-2 h-4 w-4" />
                 Limpar Importações

@@ -34,15 +34,6 @@ import {
 import { toast } from "sonner";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Switch } from "@/components/ui/switch";
-import { FLEX_DEFAULTS, FLEX_KEY, type FlexConfig } from "@/utils/flexibleCompensation";
-
-const toHHMM = (mins: number) =>
-  `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
-const fromHHMM = (v: string, fallback: number) => {
-  const [h, m] = v.split(":").map(Number);
-  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : fallback;
-};
 
 const formSchema = z.object({
   name: z.string().min(2, "Nome deve ter pelo menos 2 caracteres"),
@@ -89,9 +80,6 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
     });
     return initial;
   });
-  // Jornada compensada flexível (apenas escala semanal)
-  const [flexConfig, setFlexConfig] = useState<FlexConfig>(FLEX_DEFAULTS);
-  const updateFlex = (patch: Partial<FlexConfig>) => setFlexConfig(prev => ({ ...prev, ...patch }));
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -122,7 +110,6 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
           }
         });
         setWeeklySchedule(newSchedule);
-        setFlexConfig({ ...FLEX_DEFAULTS, ...(savedSchedule[FLEX_KEY] || {}) });
       } else if (shiftToEdit.type === '12x36') {
          const savedSchedule = shiftToEdit.schedule_json || {};
          form.setValue('start_time_12x36', savedSchedule.start || "07:00");
@@ -148,17 +135,12 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
           initialDays[day.id] = false;
         });
         setTwelveByThirtySixDays(initialDays);
-        setFlexConfig(FLEX_DEFAULTS);
     }
   }, [shiftToEdit, form, open]);
 
   const shiftType = form.watch("type");
 
   async function onSubmit(values: z.infer<typeof formSchema>) {
-    if (values.type === 'weekly' && flexConfig.enabled && !flexConfig.hasAgreement) {
-      toast.error("Para usar a jornada compensada flexível, confirme a existência de acordo individual ou instrumento coletivo válido.");
-      return;
-    }
     setIsLoading(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -183,9 +165,6 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
             schedule_json[day] = { start: config.start, end: config.end };
           }
         });
-        if (flexConfig.enabled) {
-          schedule_json[FLEX_KEY] = flexConfig;
-        }
       }
 
       // Buscar company_id do usuário logado
@@ -398,94 +377,6 @@ export function WorkShiftDialog({ onSuccess, shiftToEdit, trigger }: WorkShiftDi
                     )}
                   </div>
                 ))}
-              </div>
-            )}
-
-            {shiftType === 'weekly' && (
-              <div className="space-y-3 border rounded-md p-4">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <h3 className="font-medium text-sm">Compensado: horário e dia de trabalho flexível</h3>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      A apuração compara as horas trabalhadas com a carga prevista no período de compensação.
-                      Trocas de dia ou de horário compensadas não geram falta nem hora extra.
-                    </p>
-                  </div>
-                  <Switch
-                    checked={flexConfig.enabled}
-                    onCheckedChange={(checked) => updateFlex({ enabled: checked })}
-                    aria-label="Habilitar jornada compensada flexível"
-                  />
-                </div>
-
-                {flexConfig.enabled && (
-                  <div className="space-y-3 pt-2 border-t">
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="space-y-1">
-                        <label className="text-xs font-medium">Período de apuração e compensação <HelpTip text="Semanal: o saldo fecha toda semana. Mensal: fecha no fim do mês. Não se compensa entre períodos." /></label>
-                        <Select
-                          value={flexConfig.period}
-                          onValueChange={(v) => updateFlex({ period: v as FlexConfig['period'] })}
-                        >
-                          <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="semanal">Semanal (seg a dom)</SelectItem>
-                            <SelectItem value="mensal">Mensal</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-xs font-medium">Limite diário (horas) <HelpTip text="Acima disso no dia vira extra sem compensação (CLT art. 59: 8h + 2h)." /></label>
-                        <Input
-                          type="time"
-                          className="h-9"
-                          value={toHHMM(flexConfig.dailyLimitMinutes)}
-                          onChange={(e) => updateFlex({ dailyLimitMinutes: fromHHMM(e.target.value, 600) })}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-xs font-medium">Limite semanal (horas) <HelpTip text="Acima disso na semana vira extra sem compensação (CF art. 7º, XIII: 44h)." /></label>
-                        <Input
-                          type="number"
-                          min={1}
-                          max={60}
-                          className="h-9"
-                          value={flexConfig.weeklyLimitMinutes / 60}
-                          onChange={(e) => updateFlex({ weeklyLimitMinutes: Math.round(Number(e.target.value || 44) * 60) })}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-xs font-medium">Interjornada mínima (horas) <HelpTip text="Descanso mínimo entre duas jornadas (CLT art. 66: 11h). Abaixo disso a folha mostra um alerta." /></label>
-                        <Input
-                          type="time"
-                          className="h-9"
-                          value={toHHMM(flexConfig.minInterjornadaMinutes)}
-                          onChange={(e) => updateFlex({ minInterjornadaMinutes: fromHHMM(e.target.value, 660) })}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex items-start space-x-2">
-                      <Checkbox
-                        id="flex-agreement"
-                        checked={flexConfig.hasAgreement}
-                        onCheckedChange={(checked) => updateFlex({ hasAgreement: checked === true })}
-                      />
-                      <label htmlFor="flex-agreement" className="text-sm leading-tight cursor-pointer">
-                        Existe acordo individual ou instrumento coletivo válido autorizando a compensação
-                      </label>
-                    </div>
-                    <Input
-                      placeholder="Referência do acordo (ex.: Acordo individual de 01/2026, CCT 2026/2027)"
-                      value={flexConfig.agreementReference || ""}
-                      onChange={(e) => updateFlex({ agreementReference: e.target.value })}
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Horas acima dos limites diário ou semanal não são compensadas: aparecem como extras e são sinalizadas no espelho,
-                      assim como intervalos e interjornadas abaixo do mínimo. O saldo não passa de um período para o outro.
-                    </p>
-                  </div>
-                )}
               </div>
             )}
 
