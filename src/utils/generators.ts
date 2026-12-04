@@ -63,6 +63,60 @@ const getOrCreateSignature = async (employeeId: string, period: string, companyI
     }
 };
 
+/**
+ * Coloca a folha renderizada (canvas) no PDF. Se couber numa página A4, vai
+ * inteira. Se não couber, a tabela fica toda na página 1 (reduzida, se ela
+ * sozinha passar da página) e o rodapé (legenda, assinaturas e assinatura
+ * eletrônica) vai para a página 2.
+ * A página atual do doc é usada para a 1ª parte; a 2ª é adicionada.
+ */
+const addCanvasPaged = (doc: jsPDF, canvas: HTMLCanvasElement, container: HTMLElement) => {
+    const pageWmm = doc.internal.pageSize.getWidth();
+    const pageHmm = doc.internal.pageSize.getHeight();
+    const pxPerMm = canvas.width / pageWmm;
+    const pageH = Math.floor(pageHmm * pxPerMm);
+
+    // Cabe tudo numa página: igual a antes
+    if (canvas.height <= pageH) {
+        doc.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, pageWmm, canvas.height / pxPerMm);
+        return;
+    }
+
+    const scale = canvas.width / container.offsetWidth;
+    const top0 = container.getBoundingClientRect().top;
+    const toPx = (y: number) => Math.round((y - top0) * scale);
+    const table = container.querySelector('.main-table');
+    const tableEnd = table ? Math.min(canvas.height, toPx(table.getBoundingClientRect().bottom) + Math.round(2 * pxPerMm)) : canvas.height;
+    const marginTop = Math.round(10 * pxPerMm);
+    const marginBottom = Math.round(10 * pxPerMm);
+
+    // Página 1: cabeçalho + tabela completa (até os TOTAIS)
+    const room1 = pageH - marginBottom;
+    const k = tableEnd > room1 ? room1 / tableEnd : 1; // reduz só se a tabela sozinha não couber
+    const w1 = canvas.width * k;
+    const p1 = document.createElement('canvas');
+    p1.width = canvas.width;
+    p1.height = Math.round(tableEnd * k);
+    const c1 = p1.getContext('2d')!;
+    c1.fillStyle = '#ffffff';
+    c1.fillRect(0, 0, p1.width, p1.height);
+    c1.drawImage(canvas, 0, 0, canvas.width, tableEnd, (canvas.width - w1) / 2, 0, w1, p1.height);
+    doc.addImage(p1.toDataURL('image/png'), 'PNG', 0, 0, pageWmm, p1.height / pxPerMm);
+
+    // Página 2: rodapé
+    const restH = Math.min(canvas.height - tableEnd, pageH - marginTop);
+    if (restH <= 0) return;
+    const p2 = document.createElement('canvas');
+    p2.width = canvas.width;
+    p2.height = marginTop + restH;
+    const c2 = p2.getContext('2d')!;
+    c2.fillStyle = '#ffffff';
+    c2.fillRect(0, 0, p2.width, p2.height);
+    c2.drawImage(canvas, 0, tableEnd, canvas.width, restH, 0, marginTop, canvas.width, restH);
+    doc.addPage();
+    doc.addImage(p2.toDataURL('image/png'), 'PNG', 0, 0, pageWmm, p2.height / pxPerMm);
+};
+
 type EmployeeRow = {
     name?: string | null;
     pis?: string | null;
@@ -1692,12 +1746,8 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                     logging: false
                 });
                 
-                const imgData = canvas.toDataURL('image/png');
-                const imgProps = doc.getImageProperties(imgData);
-                const pdfWidth = doc.internal.pageSize.getWidth();
-                const pdfHeight = (imgProps.height * pdfWidth) / imgProps.width;
-                
-                doc.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
+                // Folha extensa continua na página seguinte
+                addCanvasPaged(doc, canvas, container);
             } finally {
                 document.body.removeChild(container);
             }
