@@ -3,7 +3,7 @@
 // previsto no espelho e nos relatórios (ignora regras fixas por código e a
 // opção de escala escolhida na tela), e é validada antes de gerar a folha.
 
-import { differenceInCalendarDays, getDay } from 'date-fns';
+import { addDays, differenceInCalendarDays, format, getDay } from 'date-fns';
 import { supabase } from '@/lib/supabase';
 
 export type StdKind = 'semanal' | 'ciclo';
@@ -19,6 +19,18 @@ export interface StdConfig {
     cycle?: (StdDay | null)[]; // ciclo: null = folga
     anchor_date?: string; // ciclo: yyyy-MM-dd do 1º dia do ciclo
     sunday_off?: boolean; // ciclo: domingo sempre folga
+    /**
+     * Horários anteriores da escala (vigência). Cada item vale até valid_until
+     * (inclusive), a partir do dia seguinte ao item anterior. O horário atual
+     * (days/cycle acima) vale a partir do dia seguinte ao último item.
+     */
+    history?: StdVersion[];
+}
+
+export interface StdVersion {
+    valid_until: string; // yyyy-MM-dd: último dia em que este horário valeu
+    kind: StdKind;
+    config: Omit<StdConfig, 'history'>;
 }
 
 export interface StandardSchedule {
@@ -86,9 +98,37 @@ export const dayPlanOf = (d: StdDay): DayPlan => {
 };
 
 const parseDate = (iso: string) => new Date(`${iso.split('T')[0]}T00:00:00`);
+export const isoDay = (d: Date) => format(d, 'yyyy-MM-dd');
+export const shiftIsoDay = (iso: string, days: number) => isoDay(addDays(parseDate(iso), days));
 
-/** Horário previsto para a data, ou null se for folga. */
-export const planForDay = (s: StandardSchedule, date: Date): DayPlan | null => {
+/** Horários anteriores, do mais antigo para o mais novo. */
+export const scheduleHistory = (s: StandardSchedule): StdVersion[] =>
+    [...(s.config.history || [])]
+        .filter((h) => h && h.valid_until && h.config)
+        .sort((a, b) => a.valid_until.localeCompare(b.valid_until));
+
+/** Data (yyyy-MM-dd) em que o horário atual começou a valer, ou null se não há horário anterior. */
+export const currentSince = (s: StandardSchedule): string | null => {
+    const h = scheduleHistory(s);
+    return h.length ? shiftIsoDay(h[h.length - 1].valid_until, 1) : null;
+};
+
+/** O horário atual da escala, sem o histórico. */
+export const currentVersion = (s: StandardSchedule): StandardSchedule => {
+    const { history: _history, ...config } = s.config;
+    return { ...s, config };
+};
+
+/** A escala com o horário que valia na data (sem o histórico). */
+export const versionFor = (s: StandardSchedule, date: Date): StandardSchedule => {
+    const key = isoDay(date);
+    const v = scheduleHistory(s).find((h) => key <= h.valid_until);
+    return v ? { ...s, kind: v.kind, config: { ...v.config } } : currentVersion(s);
+};
+
+/** Horário previsto para a data (conforme a vigência), ou null se for folga. */
+export const planForDay = (schedule: StandardSchedule, date: Date): DayPlan | null => {
+    const s = versionFor(schedule, date);
     if (s.kind === 'semanal') {
         const d = s.config.days?.[String(getDay(date))];
         return d ? dayPlanOf(d) : null;
@@ -278,9 +318,12 @@ export const loadStandardSchedules = async (companyId: string): Promise<Map<stri
 
 /** Lança erro se a escala do funcionário for inválida (bloqueia a geração da folha). */
 export const assertValidForTimesheet = (s: StandardSchedule, employeeName: string) => {
-    const { errors } = validateStandardSchedule(s);
-    if (errors.length > 0) {
-        throw new Error(`A escala padrão "${s.name}" de ${employeeName} é inválida e precisa ser corrigida antes de gerar a folha: ${errors.join(' ')}`);
+    const versions = [...scheduleHistory(s).map((h) => ({ ...s, kind: h.kind, config: h.config })), currentVersion(s)];
+    for (const v of versions) {
+        const { errors } = validateStandardSchedule(v);
+        if (errors.length > 0) {
+            throw new Error(`A escala padrão "${s.name}" de ${employeeName} é inválida e precisa ser corrigida antes de gerar a folha: ${errors.join(' ')}`);
+        }
     }
 };
 

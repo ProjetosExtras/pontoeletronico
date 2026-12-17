@@ -38,10 +38,16 @@ import {
   describeSchedule,
   dayPlanOf,
   fmtMin,
+  currentSince,
+  isoDay,
+  scheduleHistory,
+  shiftIsoDay,
   validateStandardSchedule,
   type StandardSchedule,
+  type StdConfig,
   type StdDay,
   type StdKind,
+  type StdVersion,
 } from "@/utils/standardSchedule";
 
 type EmployeeRow = {
@@ -64,7 +70,15 @@ const emptySchedule = (): StandardSchedule => ({
   active: true,
 });
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const todayIso = () => isoDay(new Date());
+const brDate = (iso: string) => iso.split("-").reverse().join("/");
+
+/** Só os campos do tipo da escala (sem histórico), como são gravados. */
+const cleanConfig = (kind: StdKind, c: StdConfig): StdConfig =>
+  kind === "semanal" ? { days: c.days || {} } : { cycle: c.cycle || [], anchor_date: c.anchor_date, sunday_off: !!c.sunday_off };
+
+type Slot = { kind: StdKind; config: StdConfig };
+const sameSlot = (a: Slot, b: Slot) => a.kind === b.kind && JSON.stringify(cleanConfig(a.kind, a.config)) === JSON.stringify(cleanConfig(b.kind, b.config));
 
 function DayEditor({ value, onChange }: { value: StdDay; onChange: (d: StdDay) => void }) {
   const plan = dayPlanOf(value);
@@ -108,10 +122,82 @@ function ScheduleDialog({
 }) {
   const [s, setS] = useState<StandardSchedule>(emptySchedule());
   const [saving, setSaving] = useState(false);
+  // Vigência: horários anteriores da escala. O editor mostra um horário por vez:
+  // o atual (editing = null) ou um anterior (editing = índice em history).
+  const [history, setHistory] = useState<StdVersion[]>([]);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [currentSlot, setCurrentSlot] = useState<Slot | null>(null);
+  const [changeMode, setChangeMode] = useState<"vigencia" | "correcao">("vigencia");
+  const [changeFrom, setChangeFrom] = useState(todayIso());
 
   useEffect(() => {
-    if (open) setS(initial ? JSON.parse(JSON.stringify(initial)) : emptySchedule());
+    if (!open) return;
+    const copy: StandardSchedule = initial ? JSON.parse(JSON.stringify(initial)) : emptySchedule();
+    setHistory(scheduleHistory(copy));
+    delete copy.config.history;
+    setS(copy);
+    setEditing(null);
+    setCurrentSlot(null);
+    setChangeMode("vigencia");
+    setChangeFrom(todayIso());
   }, [open, initial]);
+
+  const initialCurrent: Slot | null = initial ? { kind: initial.kind, config: initial.config } : null;
+  const currentNow: Slot = editing === null ? { kind: s.kind, config: s.config } : currentSlot!;
+  const currentChanged = !!initialCurrent && !sameSlot(initialCurrent, currentNow);
+
+  /** Guarda o horário em edição no lugar dele e devolve o estado completo. */
+  const commitSlot = () => {
+    const edited: Slot = { kind: s.kind, config: s.config };
+    if (editing === null) return { current: edited, hist: history };
+    const hist = history.map((h, i) => (i === editing ? { ...h, kind: edited.kind, config: edited.config } : h));
+    return { current: currentSlot!, hist };
+  };
+
+  const switchTo = (target: number | null, histOverride?: StdVersion[]) => {
+    const { current, hist: committed } = commitSlot();
+    const hist = histOverride ?? committed;
+    const next: Slot = target === null ? current : { kind: hist[target].kind, config: hist[target].config };
+    setHistory(hist);
+    setCurrentSlot(target === null ? null : current);
+    setEditing(target);
+    setS((p) => ({ ...p, kind: next.kind, config: JSON.parse(JSON.stringify(next.config)) }));
+  };
+
+  const addPrevious = () => {
+    const { current, hist } = commitSlot();
+    const yesterday = shiftIsoDay(todayIso(), -1);
+    const base = hist[0] ?? { kind: current.kind, config: current.config };
+    const until = hist.some((h) => h.valid_until === yesterday) || (hist.length && hist[hist.length - 1].valid_until > yesterday)
+      ? shiftIsoDay(hist[0].valid_until, -1)
+      : yesterday;
+    const entry: StdVersion = { valid_until: until, kind: base.kind, config: JSON.parse(JSON.stringify(cleanConfig(base.kind, base.config))) };
+    const next = [...hist, entry].sort((a, b) => a.valid_until.localeCompare(b.valid_until));
+    switchTo(next.indexOf(entry), next);
+  };
+
+  const removePrevious = (i: number) => {
+    const { current, hist } = commitSlot();
+    setHistory(hist.filter((_, k) => k !== i));
+    setCurrentSlot(null);
+    setEditing(null);
+    setS((p) => ({ ...p, kind: current.kind, config: current.config }));
+  };
+
+  const setValidUntil = (i: number, value: string) => {
+    if (!value) return;
+    setHistory((h) => h.map((v, k) => (k === i ? { ...v, valid_until: value } : v)));
+  };
+
+  // Período de cada horário anterior, para mostrar nas abas
+  const sortedHistory = useMemo(() => history.map((h, i) => ({ h, i })).sort((a, b) => a.h.valid_until.localeCompare(b.h.valid_until)), [history]);
+  const periodLabel = (i: number) => {
+    const pos = sortedHistory.findIndex((x) => x.i === i);
+    const prev = pos > 0 ? sortedHistory[pos - 1].h.valid_until : null;
+    const until = brDate(history[i].valid_until);
+    return prev ? `${brDate(shiftIsoDay(prev, 1))} a ${until}` : `Até ${until}`;
+  };
+  const lastUntil = sortedHistory.length ? sortedHistory[sortedHistory.length - 1].h.valid_until : null;
 
   const validation = useMemo(() => validateStandardSchedule(s), [s]);
 
@@ -162,14 +248,49 @@ function ScheduleDialog({
       toast.error("Empresa não encontrada");
       return;
     }
+    const { current, hist: committed } = commitSlot();
+    let hist = [...committed];
+    // Mudança do horário atual com vigência: o horário antigo continua valendo até a véspera
+    if (initialCurrent && !sameSlot(initialCurrent, current) && changeMode === "vigencia") {
+      if (!changeFrom) {
+        toast.error("Informe a partir de quando o novo horário vale.");
+        return;
+      }
+      const until = shiftIsoDay(changeFrom, -1);
+      if (hist.some((h) => h.valid_until >= until)) {
+        toast.error(`O novo horário precisa começar depois de ${brDate(shiftIsoDay(hist.reduce((m, h) => (h.valid_until > m ? h.valid_until : m), ""), 1))}.`);
+        return;
+      }
+      hist.push({ valid_until: until, kind: initialCurrent.kind, config: cleanConfig(initialCurrent.kind, initialCurrent.config) });
+    }
+    hist = hist.sort((a, b) => a.valid_until.localeCompare(b.valid_until));
+    if (new Set(hist.map((h) => h.valid_until)).size !== hist.length) {
+      toast.error("Dois horários anteriores terminam na mesma data. Ajuste as datas.");
+      return;
+    }
+    for (const h of hist) {
+      const v = validateStandardSchedule({ ...s, kind: h.kind, config: h.config });
+      if (v.errors.length > 0) {
+        toast.error(`Horário até ${brDate(h.valid_until)}: ${v.errors[0]}`);
+        return;
+      }
+    }
+    if (validateStandardSchedule({ ...s, kind: current.kind, config: current.config }).errors.length > 0) {
+      toast.error("Corrija os erros do horário atual antes de salvar.");
+      return;
+    }
     setSaving(true);
     try {
+      const config: StdConfig = {
+        ...cleanConfig(current.kind, current.config),
+        ...(hist.length ? { history: hist.map((h) => ({ valid_until: h.valid_until, kind: h.kind, config: cleanConfig(h.kind, h.config) })) } : {}),
+      };
       const payload = {
         company_id: companyId,
         name: s.name.trim(),
         description: s.description || null,
-        kind: s.kind,
-        config: s.kind === "semanal" ? { days: s.config.days || {} } : { cycle: s.config.cycle || [], anchor_date: s.config.anchor_date, sunday_off: !!s.config.sunday_off },
+        kind: current.kind,
+        config,
         // Tolerância é a da CLT (regra do sistema); compensação flexível não existe mais.
         tolerance_minutes: 5,
         flex: null,
@@ -228,6 +349,51 @@ function ScheduleDialog({
               </Select>
             </div>
           </div>
+
+          {(s.id || history.length > 0) && (
+            <div className="rounded-md border p-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-medium mr-1">
+                  Vigência <HelpTip text="Quando o horário da escala muda, os dias anteriores continuam calculados pelo horário antigo. Cadastre aqui o horário que valia antes, se ele não estiver na lista." />
+                </span>
+                {sortedHistory.map(({ i }) => (
+                  <Button key={i} type="button" size="sm" variant={editing === i ? "default" : "outline"} className="h-7 text-xs" onClick={() => editing !== i && switchTo(i)}>
+                    {periodLabel(i)}
+                  </Button>
+                ))}
+                <Button type="button" size="sm" variant={editing === null ? "default" : "outline"} className="h-7 text-xs" onClick={() => editing !== null && switchTo(null)}>
+                  Atual{lastUntil ? ` (desde ${brDate(shiftIsoDay(lastUntil, 1))})` : ""}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" onClick={addPrevious}>
+                  <Plus className="h-3 w-3 mr-1" /> Horário anterior
+                </Button>
+              </div>
+
+              {editing !== null ? (
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span>Editando o horário que valeu até</span>
+                  <Input type="date" className="w-44 h-8" value={history[editing].valid_until} onChange={(e) => setValidUntil(editing, e.target.value)} aria-label="Último dia deste horário" />
+                  <span className="text-xs text-muted-foreground">(os dias até essa data usam este horário)</span>
+                  <Button type="button" size="sm" variant="ghost" className="h-7 text-xs text-destructive ml-auto" onClick={() => removePrevious(editing)}>
+                    <Trash2 className="h-3 w-3 mr-1" /> Remover
+                  </Button>
+                </div>
+              ) : currentChanged ? (
+                <div className="space-y-1.5 text-sm">
+                  <label className="flex flex-wrap items-center gap-2">
+                    <input type="radio" name="std-change" checked={changeMode === "vigencia"} onChange={() => setChangeMode("vigencia")} />
+                    Novo horário vale a partir de
+                    <Input type="date" className="w-44 h-8" value={changeFrom} onChange={(e) => setChangeFrom(e.target.value)} disabled={changeMode !== "vigencia"} aria-label="Início do novo horário" />
+                    <span className="text-xs text-muted-foreground">(os dias anteriores continuam com o horário antigo)</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input type="radio" name="std-change" checked={changeMode === "correcao"} onChange={() => setChangeMode("correcao")} />
+                    Corrigir o horário (vale também para os dias anteriores)
+                  </label>
+                </div>
+              ) : null}
+            </div>
+          )}
 
           {s.kind === "semanal" ? (
             <div className="border rounded-md divide-y">
@@ -530,7 +696,10 @@ export default function StandardSchedules() {
                         {!s.active && <Badge variant="outline" className="ml-2">Inativa</Badge>}
                       </TableCell>
                       <TableCell>{s.kind === "semanal" ? "Semanal" : "Ciclo"}</TableCell>
-                      <TableCell className="text-sm max-w-xs">{describeSchedule(s)}</TableCell>
+                      <TableCell className="text-sm max-w-xs">
+                        {describeSchedule(s)}
+                        {currentSince(s) && <span className="block text-xs text-muted-foreground">desde {brDate(currentSince(s)!)} · {scheduleHistory(s).length} horário(s) anterior(es)</span>}
+                      </TableCell>
                       <TableCell>
                         {v.errors.length > 0 ? (
                           <span className="text-destructive text-sm" title={v.errors.join("\n")}>{v.errors.length} erro(s)</span>

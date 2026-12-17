@@ -11,6 +11,7 @@ import {
     planForDay,
     scheduleLabel as stdLabel,
     scheduleRowsHtml,
+    versionFor,
 } from './standardSchedule';
 import { holidayObs, loadHolidays } from './holidays';
 import { exceedsTolerance, loadDayClassifications, loadRuleSettings, referenceLoad, toleranceFor } from './timesheetRules';
@@ -910,7 +911,8 @@ export const generateEspelhoPDF = async (employeeId?: string, referenceDate?: st
                     ] : []),
                 ].join('');
             }
-            if (stdSchedule) scheduleRows = scheduleRowsHtml(stdSchedule);
+            // Horário vigente no fim do mês do espelho (a escala pode ter mudado de horário)
+            if (stdSchedule) scheduleRows = scheduleRowsHtml(versionFor(stdSchedule, endPeriod));
 
             // Build HTML for this employee
             const container = document.createElement('div');
