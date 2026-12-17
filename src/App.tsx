@@ -27,7 +27,6 @@ import Employees from "./pages/dashboard/Employees";
 import TimeClock from "./pages/dashboard/TimeClock";
 import Reports from "./pages/dashboard/Reports";
 import Settings from "./pages/dashboard/Settings";
-import WorkShifts from "./pages/dashboard/WorkShifts";
 import StandardSchedules from "./pages/dashboard/StandardSchedules";
 import Holidays from "./pages/dashboard/Holidays";
 import SystemRules from "./pages/dashboard/SystemRules";
@@ -53,7 +52,6 @@ const App = () => (
           <Route path="/dashboard/funcionarios" element={<Employees />} />
           <Route path="/dashboard/pontos" element={<TimeClock />} />
           <Route path="/dashboard/relatorios" element={<Reports />} />
-          <Route path="/dashboard/escalas" element={<WorkShifts />} />
           <Route path="/dashboard/escala-padrao" element={<StandardSchedules />} />
           <Route path="/dashboard/feriados" element={<Holidays />} />
           <Route path="/dashboard/regras" element={<SystemRules />} />

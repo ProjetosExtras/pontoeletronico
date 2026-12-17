@@ -1,4 +1,4 @@
-import { Calendar, Home, Inbox, Search, Settings, Users, FileText, Clock, LogOut, CalendarRange, CalendarCheck, CalendarDays, BarChart3, ShieldCheck, ScanFace } from "lucide-react"
+import { Calendar, Home, Inbox, Search, Settings, Users, FileText, Clock, LogOut, CalendarCheck, CalendarDays, BarChart3, ShieldCheck, ScanFace } from "lucide-react"
 import {
   Sidebar,
   SidebarContent,
@@ -35,12 +35,6 @@ const items = [
     tip: "Cadastre o rosto de cada funcionário pela matrícula. A tela de ponto confere o rosto antes de registrar a batida.",
     url: "/dashboard/biometria",
     icon: ScanFace,
-  },
-  {
-    title: "Escalas",
-    tip: "Escalas de trabalho (semanal, 12x36) que podem ser atribuídas aos funcionários. Inclui a jornada flexível.",
-    url: "/dashboard/escalas",
-    icon: CalendarRange,
   },
   {
     title: "Escala Padrão",
