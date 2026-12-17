@@ -37,6 +37,7 @@ import {
   WEEK_DAYS,
   describeSchedule,
   dayPlanOf,
+  employeeLinks,
   fmtMin,
   currentSince,
   isoDay,
@@ -55,6 +56,7 @@ type EmployeeRow = {
   name: string;
   code?: string | null;
   standard_schedule_id?: string | null;
+  standard_schedule_history?: unknown;
 };
 
 const DEFAULT_DAY: StdDay = { start: "08:00", end: "17:00", break_minutes: 60 };
@@ -166,12 +168,12 @@ function ScheduleDialog({
 
   const addPrevious = () => {
     const { current, hist } = commitSlot();
-    const yesterday = shiftIsoDay(todayIso(), -1);
-    const base = hist[0] ?? { kind: current.kind, config: current.config };
-    const until = hist.some((h) => h.valid_until === yesterday) || (hist.length && hist[hist.length - 1].valid_until > yesterday)
-      ? shiftIsoDay(hist[0].valid_until, -1)
-      : yesterday;
-    const entry: StdVersion = { valid_until: until, kind: base.kind, config: JSON.parse(JSON.stringify(cleanConfig(base.kind, base.config))) };
+    if (hist.length > 0) return; // um horário anterior por vez; a data dele é editável
+    const entry: StdVersion = {
+      valid_until: shiftIsoDay(todayIso(), -1),
+      kind: current.kind,
+      config: JSON.parse(JSON.stringify(cleanConfig(current.kind, current.config))),
+    };
     const next = [...hist, entry].sort((a, b) => a.valid_until.localeCompare(b.valid_until));
     switchTo(next.indexOf(entry), next);
   };
@@ -364,9 +366,11 @@ function ScheduleDialog({
                 <Button type="button" size="sm" variant={editing === null ? "default" : "outline"} className="h-7 text-xs" onClick={() => editing !== null && switchTo(null)}>
                   Atual{lastUntil ? ` (desde ${brDate(shiftIsoDay(lastUntil, 1))})` : ""}
                 </Button>
-                <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" onClick={addPrevious}>
-                  <Plus className="h-3 w-3 mr-1" /> Horário anterior
-                </Button>
+                {history.length === 0 && (
+                  <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" onClick={addPrevious}>
+                    <Plus className="h-3 w-3 mr-1" /> Horário anterior
+                  </Button>
+                )}
               </div>
 
               {editing !== null ? (
@@ -489,40 +493,77 @@ function ScheduleDialog({
 function LinkDialog({
   schedule,
   employees,
+  schedules,
+  linkHistory,
   onOpenChange,
   onSaved,
 }: {
   schedule: StandardSchedule | null;
   employees: EmployeeRow[];
+  schedules: StandardSchedule[];
+  linkHistory: boolean;
   onOpenChange: (v: boolean) => void;
   onSaved: () => void;
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState("");
   const [saving, setSaving] = useState(false);
+  const [moveMode, setMoveMode] = useState<"vigencia" | "correcao">("vigencia");
+  const [moveFrom, setMoveFrom] = useState(todayIso());
 
   useEffect(() => {
     if (schedule) {
       setSelected(new Set(employees.filter((e) => e.standard_schedule_id === schedule.id).map((e) => e.id)));
       setFilter("");
+      setMoveMode("vigencia");
+      setMoveFrom(todayIso());
     }
   }, [schedule, employees]);
 
   const visible = employees.filter((e) => `${e.code || ""} ${e.name}`.toLowerCase().includes(filter.toLowerCase()));
+  const scheduleName = (id: string) => schedules.find((s) => s.id === id)?.name || "outra escala";
+  // Quem está saindo de outra escala padrão para esta
+  const moving = employees.filter((e) => selected.has(e.id) && e.standard_schedule_id && e.standard_schedule_id !== schedule?.id);
+  const sinceOf = (e: EmployeeRow) => {
+    const links = employeeLinks(e.standard_schedule_history);
+    return links.length ? shiftIsoDay(links[links.length - 1].valid_until, 1) : null;
+  };
 
   async function save() {
     if (!schedule) return;
+    const withDate = linkHistory && moveMode === "vigencia" && moving.length > 0;
+    if (withDate && !moveFrom) {
+      toast.error("Informe a partir de quando a nova escala vale.");
+      return;
+    }
     setSaving(true);
     try {
       const wasLinked = employees.filter((e) => e.standard_schedule_id === schedule.id).map((e) => e.id);
       const toUnlink = wasLinked.filter((id) => !selected.has(id));
-      const toLink = Array.from(selected).filter((id) => !wasLinked.includes(id));
+      const movingIds = new Set(moving.map((e) => e.id));
+      const toLink = Array.from(selected).filter((id) => !wasLinked.includes(id) && !(withDate && movingIds.has(id)));
+      // Troca de escala com vigência: a escala anterior continua valendo até a véspera
+      if (withDate) {
+        const until = shiftIsoDay(moveFrom, -1);
+        for (const e of moving) {
+          const links = employeeLinks(e.standard_schedule_history).filter((l) => l.valid_until < until);
+          links.push({ schedule_id: e.standard_schedule_id!, valid_until: until });
+          const { error } = await supabase
+            .from("employees")
+            .update({ standard_schedule_id: schedule.id, standard_schedule_history: links })
+            .eq("id", e.id);
+          if (error) throw error;
+        }
+      }
       if (toLink.length > 0) {
         const { error } = await supabase.from("employees").update({ standard_schedule_id: schedule.id }).in("id", toLink);
         if (error) throw error;
       }
       if (toUnlink.length > 0) {
-        const { error } = await supabase.from("employees").update({ standard_schedule_id: null }).in("id", toUnlink);
+        const { error } = await supabase
+          .from("employees")
+          .update(linkHistory ? { standard_schedule_id: null, standard_schedule_history: [] } : { standard_schedule_id: null })
+          .in("id", toUnlink);
         if (error) throw error;
       }
       toast.success("Vínculos atualizados!");
@@ -564,11 +605,39 @@ function LinkDialog({
                 />
                 <span className="w-10 text-muted-foreground tabular-nums">{e.code}</span>
                 <span className="flex-1">{e.name}</span>
-                {elsewhere && <span className="text-xs text-amber-700">em outra escala</span>}
+                {elsewhere && <span className="text-xs text-amber-700">em {scheduleName(e.standard_schedule_id!)}</span>}
+                {!elsewhere && e.standard_schedule_id === schedule?.id && sinceOf(e) && (
+                  <span className="text-xs text-muted-foreground">desde {brDate(sinceOf(e)!)}</span>
+                )}
               </label>
             );
           })}
         </div>
+        {moving.length > 0 && (
+          <div className="rounded-md border p-3 space-y-1.5 text-sm">
+            <p className="text-xs font-medium">
+              {moving.length} funcionário(s) vão sair de outra escala para esta
+            </p>
+            {linkHistory ? (
+              <>
+                <label className="flex flex-wrap items-center gap-2">
+                  <input type="radio" name="link-change" checked={moveMode === "vigencia"} onChange={() => setMoveMode("vigencia")} />
+                  Esta escala vale a partir de
+                  <Input type="date" className="w-44 h-8" value={moveFrom} onChange={(e) => setMoveFrom(e.target.value)} disabled={moveMode !== "vigencia"} aria-label="Início da nova escala" />
+                  <span className="text-xs text-muted-foreground">(antes disso continua a escala anterior)</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="radio" name="link-change" checked={moveMode === "correcao"} onChange={() => setMoveMode("correcao")} />
+                  Corrigir o vínculo (vale também para os dias anteriores)
+                </label>
+              </>
+            ) : (
+              <p className="text-xs text-amber-700">
+                Para a troca valer só a partir de uma data, rode o arquivo add_employee_schedule_history.sql no Supabase. Sem ele, a nova escala vale para todos os dias.
+              </p>
+            )}
+          </div>
+        )}
         <DialogFooter>
           <span className="mr-auto text-sm text-muted-foreground self-center">{selected.size} selecionado(s)</span>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
@@ -591,6 +660,7 @@ export default function StandardSchedules() {
   const [editOpen, setEditOpen] = useState(false);
   const [editing, setEditing] = useState<StandardSchedule | null>(null);
   const [linking, setLinking] = useState<StandardSchedule | null>(null);
+  const [linkHistory, setLinkHistory] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -612,13 +682,13 @@ export default function StandardSchedules() {
       setMissingTable(false);
       setSchedules((data as StandardSchedule[]) || []);
 
-      const { data: emps, error: empError } = await supabase
-        .from("employees")
-        .select("id, name, code, standard_schedule_id")
-        .eq("company_id", cid)
-        .order("name");
-      if (empError) throw empError;
-      setEmployees((emps as EmployeeRow[]) || []);
+      // Vigência do vínculo: precisa da coluna standard_schedule_history (add_employee_schedule_history.sql)
+      const fetchEmployees = (cols: string) => supabase.from("employees").select(cols).eq("company_id", cid).order("name");
+      let empRes = await fetchEmployees("id, name, code, standard_schedule_id, standard_schedule_history");
+      setLinkHistory(!empRes.error);
+      if (empRes.error) empRes = await fetchEmployees("id, name, code, standard_schedule_id");
+      if (empRes.error) throw empRes.error;
+      setEmployees((empRes.data as unknown as EmployeeRow[]) || []);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String((error as { message?: string })?.message || error);
       toast.error("Erro ao carregar escalas padrão: " + message);
@@ -733,7 +803,7 @@ export default function StandardSchedules() {
       )}
 
       <ScheduleDialog open={editOpen} onOpenChange={setEditOpen} initial={editing} companyId={companyId} onSaved={load} />
-      <LinkDialog schedule={linking} employees={employees} onOpenChange={(v) => !v && setLinking(null)} onSaved={load} />
+      <LinkDialog schedule={linking} employees={employees} schedules={schedules} linkHistory={linkHistory} onOpenChange={(v) => !v && setLinking(null)} onSaved={load} />
     </DashboardLayout>
   );
 }

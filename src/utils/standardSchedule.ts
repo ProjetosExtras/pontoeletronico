@@ -302,8 +302,82 @@ export const scheduleLabel = (s: StandardSchedule) => `ESCALA PADRÃO: ${s.name.
  * Se a tabela ainda não existir (SQL não aplicado), devolve vazio e o
  * sistema continua funcionando como antes.
  */
+/** Escala padrão em que o funcionário esteve antes, até valid_until (inclusive). */
+export interface EmployeeScheduleLink {
+    schedule_id: string;
+    valid_until: string; // yyyy-MM-dd
+}
+
+export const employeeLinks = (raw: unknown): EmployeeScheduleLink[] =>
+    (Array.isArray(raw) ? raw : [])
+        .filter((l): l is EmployeeScheduleLink => !!l && typeof l.schedule_id === 'string' && typeof l.valid_until === 'string')
+        .sort((a, b) => a.valid_until.localeCompare(b.valid_until));
+
+const MIN_DAY = '0000-01-01';
+const MAX_DAY = '9999-12-31';
+
+/**
+ * Junta as escalas por onde o funcionário passou numa escala só, com o
+ * histórico (vigência) de cada dia: até a data da troca valem os horários da
+ * escala anterior, depois os da atual. As escalas anteriores que não existem
+ * mais são ignoradas (o período delas fica com a escala seguinte).
+ */
+export const withEmployeeHistory = (
+    current: StandardSchedule,
+    links: EmployeeScheduleLink[],
+    byId: Map<string, StandardSchedule>,
+): StandardSchedule => {
+    const segments = [
+        ...links.map((l) => ({ s: byId.get(l.schedule_id), until: l.valid_until })),
+        { s: current, until: MAX_DAY },
+    ].filter((x): x is { s: StandardSchedule; until: string } => !!x.s);
+    if (segments.length === 1) return current;
+
+    const out: { until: string; kind: StdKind; config: Omit<StdConfig, 'history'> }[] = [];
+    let segStart = MIN_DAY;
+    for (const seg of segments) {
+        const versions = [
+            ...scheduleHistory(seg.s).map((h) => ({ until: h.valid_until, kind: h.kind, config: h.config })),
+            { until: MAX_DAY, kind: seg.s.kind, config: currentVersion(seg.s).config },
+        ];
+        let vStart = MIN_DAY;
+        for (const v of versions) {
+            const lo = vStart > segStart ? vStart : segStart;
+            const hi = v.until < seg.until ? v.until : seg.until;
+            if (lo <= hi) out.push({ until: hi, kind: v.kind, config: v.config });
+            if (v.until !== MAX_DAY) vStart = shiftIsoDay(v.until, 1);
+        }
+        if (seg.until !== MAX_DAY) segStart = shiftIsoDay(seg.until, 1);
+    }
+    const last = out.pop()!;
+    return {
+        ...current,
+        kind: last.kind,
+        config: { ...last.config, history: out.map((h) => ({ valid_until: h.until, kind: h.kind, config: h.config })) },
+    };
+};
+
 export const loadStandardSchedules = async (companyId: string): Promise<Map<string, StandardSchedule>> => {
     const map = new Map<string, StandardSchedule>();
+    // Com a vigência do vínculo (coluna standard_schedule_history), monta a escala
+    // de cada funcionário juntando as escalas anteriores. Sem a coluna, usa só a atual.
+    const [schedRes, empRes] = await Promise.all([
+        supabase.from('standard_schedules').select('*').eq('company_id', companyId),
+        supabase
+            .from('employees')
+            .select('id, standard_schedule_id, standard_schedule_history')
+            .eq('company_id', companyId)
+            .not('standard_schedule_id', 'is', null),
+    ]);
+    if (!schedRes.error && !empRes.error && schedRes.data && empRes.data) {
+        const byId = new Map((schedRes.data as StandardSchedule[]).map((s) => [s.id, s]));
+        for (const row of empRes.data as { id: string; standard_schedule_id: string; standard_schedule_history: unknown }[]) {
+            const current = byId.get(row.standard_schedule_id);
+            if (!current || !current.active) continue;
+            map.set(row.id, withEmployeeHistory(current, employeeLinks(row.standard_schedule_history), byId));
+        }
+        return map;
+    }
     const { data, error } = await supabase
         .from('employees')
         .select('id, standard_schedule_id, standard_schedules(*)')
