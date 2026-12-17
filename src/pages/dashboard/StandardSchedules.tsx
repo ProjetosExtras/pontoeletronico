@@ -31,7 +31,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
-import { Loader2, Pencil, Plus, Trash2, Users, AlertTriangle, CheckCircle2, Minus } from "lucide-react";
+import { Loader2, Pencil, Plus, Trash2, Users, AlertTriangle, CheckCircle2, Minus, Eye } from "lucide-react";
 import {
   PRESETS,
   WEEK_DAYS,
@@ -661,6 +661,8 @@ export default function StandardSchedules() {
   const [editing, setEditing] = useState<StandardSchedule | null>(null);
   const [linking, setLinking] = useState<StandardSchedule | null>(null);
   const [linkHistory, setLinkHistory] = useState(false);
+  const [viewing, setViewing] = useState<StandardSchedule | null>(null);
+  const viewingLinked = viewing ? employees.filter((e) => e.standard_schedule_id === viewing.id) : [];
 
   async function load() {
     setLoading(true);
@@ -782,6 +784,9 @@ export default function StandardSchedules() {
                       <TableCell>{linked}</TableCell>
                       <TableCell className="text-right">
                         <div className="flex justify-end gap-1">
+                          <Button variant="ghost" size="icon" title="Ver funcionários vinculados" aria-label="Ver funcionários vinculados" onClick={() => setViewing(s)}>
+                            <Eye className="h-4 w-4" />
+                          </Button>
                           <Button variant="ghost" size="icon" title="Vincular funcionários" aria-label="Vincular funcionários" onClick={() => setLinking(s)}>
                             <Users className="h-4 w-4" />
                           </Button>
@@ -803,6 +808,39 @@ export default function StandardSchedules() {
       )}
 
       <ScheduleDialog open={editOpen} onOpenChange={setEditOpen} initial={editing} companyId={companyId} onSaved={load} />
+      <Dialog open={!!viewing} onOpenChange={(v) => !v && setViewing(null)}>
+        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Funcionários vinculados</DialogTitle>
+            <DialogDescription>
+              {viewing?.name} · {viewingLinked.length} funcionário(s)
+            </DialogDescription>
+          </DialogHeader>
+          {viewingLinked.length === 0 ? (
+            <p className="text-sm text-muted-foreground py-6 text-center">Nenhum funcionário vinculado a esta escala.</p>
+          ) : (
+            <div className="border rounded-md divide-y max-h-[55vh] overflow-y-auto">
+              {viewingLinked.map((e) => {
+                const links = employeeLinks(e.standard_schedule_history);
+                const since = links.length ? shiftIsoDay(links[links.length - 1].valid_until, 1) : null;
+                return (
+                  <div key={e.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+                    <span className="w-10 text-muted-foreground tabular-nums">{e.code}</span>
+                    <span className="flex-1">{e.name}</span>
+                    {since && <span className="text-xs text-muted-foreground">desde {brDate(since)}</span>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setViewing(null)}>Fechar</Button>
+            <Button onClick={() => { const s = viewing; setViewing(null); setLinking(s); }}>
+              <Users className="mr-2 h-4 w-4" /> Alterar vínculos
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <LinkDialog schedule={linking} employees={employees} schedules={schedules} linkHistory={linkHistory} onOpenChange={(v) => !v && setLinking(null)} onSaved={load} />
     </DashboardLayout>
   );
